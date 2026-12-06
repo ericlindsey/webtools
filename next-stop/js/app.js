@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -597,6 +597,7 @@ async function aroundSearch(box, btn) {
     const els = await data.overpass(data.aroundQuery(here.lat, here.lon, 16000), 45000);
     const near = els.map(data.poiFromElement).filter(Boolean)
       .map(p => ({ p, d: geo.haversine(here.lat, here.lon, p.lat, p.lon), b: geo.bearing(here.lat, here.lon, p.lat, p.lon) }))
+      .filter(n => n.d <= 16000) // the query is a box; keep the circle
       .sort((a, b) => a.d - b.d);
     const cats = ['fuel', 'rest', 'food'];
     let rows = [];

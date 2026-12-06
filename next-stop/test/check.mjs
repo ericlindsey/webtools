@@ -42,7 +42,7 @@ const ctx = await browser.newContext({
   permissions: ['geolocation'], geolocation: { latitude: route.lat[0], longitude: route.lon[0], accuracy: 10 },
 });
 const errors = [];
-let overpassCalls = 0, mirrorFallbacks = 0;
+let overpassCalls = 0, mirrorFallbacks = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
 
 await ctx.route('https://router.project-osrm.org/**', r => r.fulfill({ status: 200, contentType: 'application/json', body: fixture }));
 await ctx.route(/overpass/, async r => {
@@ -50,6 +50,10 @@ await ctx.route(/overpass/, async r => {
   // The first request to the main server fails, to exercise the mirror fallback.
   if (overpassCalls === 1 && r.request().url().includes('overpass-api.de')) { mirrorFallbacks++; return r.fulfill({ status: 504, body: 'busy' }); }
   const body = new URLSearchParams(r.request().postData() || '').get('data') || '';
+  if (/around:/.test(body)) aroundQueries++;
+  inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+  await new Promise(res => setTimeout(res, 150)); // a quick server
+  inFlight--;
   return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fakeOverpass(body, route)) });
 });
 await ctx.route('https://nominatim.openstreetmap.org/**', r => r.fulfill({
@@ -91,7 +95,9 @@ try {
   const summary = await page.locator('#tripSummary').innerText();
   console.log('     ' + summary.replace(/\n/g, '\n     '));
   check(/79[12] mi/.test(summary), 'trip length about 792 mi');
-  check(mirrorFallbacks === 1 && overpassCalls > 12, `Overpass: ${overpassCalls} calls, fell back to a mirror once`);
+  check(mirrorFallbacks === 1 && overpassCalls >= 9 && overpassCalls <= 15, `Overpass: ${overpassCalls} calls, fell back to a mirror once`);
+  check(maxInFlight === 2, `two downloads at a time (max ${maxInFlight})`);
+  check(aroundQueries === 0, 'no around-a-line queries');
   const saved = await page.evaluate(() => localStorage.getItem('nextstop.trip.v1').length);
   check(saved < 1_000_000, `saved trip is ${(saved / 1024).toFixed(0)} KB`);
   await page.screenshot({ path: path.join(out, '2-planned.png') });

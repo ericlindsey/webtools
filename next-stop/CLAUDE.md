@@ -16,13 +16,20 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    (`overview=full`, per-segment `annotations=duration`). The route is
    simplified to 8 m and stored as parallel arrays `lat`, `lon`, `s`
    (cumulative metres) and `t` (cumulative seconds).
-   A coarser copy (150 m) is cut into ~100 km chunks, and each chunk is one
-   Overpass query for, within a band round the line: `amenity=fuel` (1600 m),
-   `highway=rest_area|services` (600 m), `amenity=fast_food` with a `brand`
-   (1600 m) and `highway=motorway_junction` (200 m, then kept only within
-   60 m of the precise route, because the query line is the coarse one).
+   A coarser copy (150 m) is covered with boxes, one per 10–12.5 km
+   (`corridorPieces`), and each Overpass request asks, inside a dozen boxes,
+   for `amenity=fuel` and `amenity=fast_food` with a `brand` (boxes padded
+   1850 m), `highway=rest_area` and `highway=services` (850 m) and
+   `highway=motorway_junction` (200 m) (`corridorRequests`). About 10 requests
+   for the default trip, two at a time. **Do not go back to `around:` with a
+   line**: the server measures every map point near the line against it and
+   took 30 s or more per 100 km on a phone; tag-in-a-box lookups use its
+   indexes. Queries declare `[timeout:25]`, as the server queues long ones.
+   The boxes over-fetch; `buildTrip` keeps stops within 1600 m (gas, food) or
+   600 m (rest areas) of the precise route, and exits within 60 m.
 2. **Build the trip** (`buildTrip` in `data.js`). Every stop and exit is
-   placed along the route (`locate`): its `s`, its distance `d` off the route,
+   placed along the route (`locateNear`, which uses a 0.04° grid of the
+   route's segments, `segmentIndex`, so thousands of stops take milliseconds): its `s`, its distance `d` off the route,
    and its `side` (+1 right, −1 left of the forward direction). Exits on the
    two carriageways (same `ref`, within 1.5 km) are merged. Each gas or food
    stop more than 40 m off the route is tied to the nearest exit within 2.5 km
@@ -53,7 +60,7 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
 ```
 index.html             the two screens: planning and driving
 style.css              dark, large type, big tap targets (used in a moving car)
-js/geo.js              distances, Douglas-Peucker, locate/pointAt/timeAt (pure; runs in Node)
+js/geo.js              distances, Douglas-Peucker, locate/pointAt/timeAt, corridor boxes, segment grid (pure; runs in Node)
 js/data.js             OSRM, Overpass (with mirrors), Nominatim; buildTrip; storage
 js/app.js              UI, GPS, direction, rendering, demo drive, wake lock
 sw.js                  offline cache for the app shell (bump CACHE with VERSION)
@@ -61,7 +68,7 @@ manifest.webmanifest   add-to-home-screen
 icon.svg, icon-*.png   icon (PNGs rendered from the SVG with Playwright)
 test/geo.test.mjs      unit tests on the real route fixture
 test/check.mjs         browser check with the network stood in
-test/fake-overpass.mjs synthetic stops for a corridor query
+test/fake-overpass.mjs synthetic stops along the route, answered by box like Overpass
 test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simplified to 4 m)
 ```
 
@@ -91,8 +98,9 @@ node test/check.mjs               # browser check; screenshots in test/out/
 ```
 
 `check.mjs` serves the folder on port 8765, answers OSRM with the fixture and
-Overpass with `fake-overpass.mjs` (its first Overpass call fails, to test the
-mirror fallback), then plans the default trip, runs the demo drive forward and
+Overpass with `fake-overpass.mjs` after a short delay (its first Overpass call
+fails, to test the mirror fallback; it also checks two requests run at once
+and none uses `around:` with a line), then plans the default trip, runs the demo drive forward and
 back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
 reload; and on the Payson stretch (where the stand-in has no exits) that the
