@@ -1,0 +1,293 @@
+// Fetching the route and the stops along it, and turning them into the saved
+// trip. Network: OSRM (route), Overpass (OpenStreetMap stops), Nominatim
+// (place search). All are free public services with no API key.
+
+import { buildRoute, simplifyIndices, chunkLine, locate, haversine } from './geo.js';
+
+const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
+const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+const OVERPASS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+
+// How far from the route to look, metres. The line sent to Overpass is
+// simplified (COARSE_TOL_M), so exits are fetched from a wider band and then
+// kept only if they sit on the precise route (EXIT_KEEP_M).
+export const RADIUS = { fuel: 1600, food: 1600, rest: 600, exit: 200 };
+const EXIT_KEEP_M = 60;
+const CHUNK_M = 100000;      // corridor query length
+const COARSE_TOL_M = 150;    // simplification of the line sent to Overpass
+
+export const TRIP_VERSION = 1;
+
+// Places for the default trip, so it plans without a place search. With no
+// via point the router takes I-40 to Holbrook, then AZ-377, AZ-260 through
+// Payson and AZ-87 into Phoenix (419 mi). To go by Flagstaff and I-17 instead,
+// add a stop at 34.72132, -111.72204 (on I-17 southbound, 40 mi south of
+// Flagstaff; a point on the wrong carriageway would make the route U-turn).
+export const PLACES = {
+  abq: { name: 'Albuquerque, NM', lat: 35.0844, lon: -106.6504 },
+  phx: { name: 'Phoenix, AZ', lat: 33.4484, lon: -112.0740 },
+  la: { name: 'Los Angeles, CA', lat: 34.0522, lon: -118.2437 },
+  sd: { name: 'San Diego, CA', lat: 32.7157, lon: -117.1611 },
+  ps: { name: 'Palm Springs, CA', lat: 33.8303, lon: -116.5453 },
+};
+export const DEFAULT_STOPS = ['abq', 'phx', 'la'].map(k => ({ ...PLACES[k] }));
+
+async function fetchTimeout(url, opts = {}, ms = 60000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function geocode(q) {
+  const url = `${NOMINATIM}?format=jsonv2&limit=5&countrycodes=us&q=${encodeURIComponent(q)}`;
+  const r = await fetchTimeout(url, { headers: { 'Accept-Language': 'en' } }, 20000);
+  if (!r.ok) throw new Error(`Place search failed (${r.status})`);
+  const list = await r.json();
+  return list.map(p => ({ name: shortName(p.display_name), full: p.display_name, lat: +p.lat, lon: +p.lon }));
+}
+
+function shortName(display) {
+  const parts = display.split(',').map(s => s.trim());
+  return parts.slice(0, 3).join(', ');
+}
+
+export async function fetchRoute(stops) {
+  const coords = stops.map(p => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`).join(';');
+  const url = `${OSRM}${coords}?overview=full&geometries=geojson&annotations=duration`;
+  const r = await fetchTimeout(url, {}, 60000);
+  if (!r.ok) throw new Error(`Route request failed (${r.status})`);
+  const j = await r.json();
+  if (j.code !== 'Ok' || !j.routes || !j.routes.length) throw new Error(`No route found (${j.code || 'unknown'})`);
+  return j.routes[0];
+}
+
+let overpassStart = 0; // index of the mirror that last worked
+export async function overpass(query, timeoutMs = 120000) {
+  let lastErr = null;
+  for (let k = 0; k < OVERPASS.length * 2; k++) {
+    const idx = (overpassStart + k) % OVERPASS.length;
+    try {
+      const r = await fetchTimeout(OVERPASS[idx], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(query),
+      }, timeoutMs);
+      if (!r.ok) throw new Error(`Overpass ${r.status}`);
+      const j = await r.json();
+      if (j.remark && /runtime error|timed out/i.test(j.remark)) throw new Error('Overpass: ' + j.remark);
+      overpassStart = idx;
+      return j.elements || [];
+    } catch (e) {
+      lastErr = e;
+      if (k >= OVERPASS.length - 1) await new Promise(res => setTimeout(res, 2000));
+    }
+  }
+  throw lastErr || new Error('Overpass unavailable');
+}
+
+function corridorQuery(chunk) {
+  const ll = chunk.map(([lon, lat]) => `${lat.toFixed(5)},${lon.toFixed(5)}`).join(',');
+  return `[out:json][timeout:90];
+(
+  nwr(around:${RADIUS.fuel},${ll})[amenity=fuel];
+  nwr(around:${RADIUS.rest},${ll})[highway~"^(rest_area|services)$"];
+  node(around:${RADIUS.exit},${ll})[highway=motorway_junction];
+  nwr(around:${RADIUS.food},${ll})[amenity=fast_food][brand];
+);
+out center tags qt;`;
+}
+
+export function aroundQuery(lat, lon, radiusM) {
+  const a = `around:${radiusM},${lat.toFixed(5)},${lon.toFixed(5)}`;
+  return `[out:json][timeout:30];
+(
+  nwr(${a})[amenity=fuel];
+  nwr(${a})[highway~"^(rest_area|services)$"];
+  nwr(${a})[amenity=fast_food][brand];
+);
+out center tags qt;`;
+}
+
+// Plan the whole trip: route, then stops along it, chunk by chunk.
+export async function planTrip(stops, onProgress = () => {}) {
+  onProgress('Finding the route…');
+  const osrm = await fetchRoute(stops);
+  const coords = osrm.geometry.coordinates;
+  const durations = [];
+  for (const leg of osrm.legs) {
+    if (leg.annotation && leg.annotation.duration) durations.push(...leg.annotation.duration);
+  }
+  const route = buildRoute(coords, durations.length === coords.length - 1 ? durations : null);
+  if (durations.length !== coords.length - 1) {
+    // No per-segment times: spread the total evenly by distance.
+    const total = osrm.duration, len = route.s[route.s.length - 1] || 1;
+    route.t = route.s.map(s => Math.round(total * s / len));
+  }
+
+  const coarse = simplifyIndices(coords, COARSE_TOL_M).map(i => coords[i]);
+  const chunks = chunkLine(coarse, CHUNK_M);
+  const elements = new Map();
+  const gaps = [];
+  for (let c = 0; c < chunks.length; c++) {
+    onProgress(`Downloading stops along the route… ${c + 1} of ${chunks.length}`);
+    try {
+      const els = await overpass(corridorQuery(chunks[c]));
+      for (const el of els) elements.set(el.type + el.id, el);
+    } catch (e) {
+      const a = locate(route, chunks[c][0][1], chunks[c][0][0]);
+      const b = locate(route, chunks[c].at(-1)[1], chunks[c].at(-1)[0]);
+      gaps.push([Math.round(a.s), Math.round(b.s)]);
+    }
+  }
+  onProgress('Sorting stops along the route…');
+  const trip = buildTrip(stops, route, [...elements.values()], gaps);
+  return trip;
+}
+
+const BIG_STOP = /love'?s|pilot|flying ?j|petro|travel ?cent|^ta$|\bta express|buc-?ee|maverik|sapp bros|bosselman|road ranger|kwik ?trip/i;
+
+export function classify(tags) {
+  if (tags.amenity === 'fuel') return 'fuel';
+  if (tags.highway === 'rest_area' || tags.highway === 'services') return 'rest';
+  if (tags.amenity === 'fast_food') return 'food';
+  if (tags.highway === 'motorway_junction') return 'exit';
+  return null;
+}
+
+const DEFAULT_NAME = { fuel: 'Gas station', rest: 'Rest area', food: 'Fast food' };
+
+export function poiFromElement(el) {
+  const tags = el.tags || {};
+  const cat = classify(tags);
+  if (!cat || cat === 'exit') return null;
+  const c = el.center || el;
+  if (c.lat == null) return null;
+  const brand = tags.brand || '';
+  const name = tags.name || brand || (tags.highway === 'services' ? 'Travel plaza' : DEFAULT_NAME[cat]);
+  const p = { id: el.type[0] + el.id, cat, name, lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6) };
+  if (brand && brand !== name) p.brand = brand;
+  if (tags.opening_hours === '24/7') p.h24 = 1;
+  if (cat === 'fuel' && BIG_STOP.test(brand || name)) p.big = 1;
+  if (tags.highway === 'services') p.big = 1;
+  if (tags.changing_table === 'yes' || tags['toilets:changing_table'] === 'yes' ||
+      tags['changing_table:location']) p.baby = 1;
+  if (tags.toilets === 'no') p.noWC = 1;
+  return p;
+}
+
+// Place every stop and exit along the route, drop what is too far off it,
+// merge duplicate exits, and tie each gas or food stop to the exit you leave by.
+export function buildTrip(stops, route, elements, gaps = []) {
+  const exits = [];
+  const pois = [];
+  for (const el of elements) {
+    const tags = el.tags || {};
+    const cat = classify(tags);
+    if (!cat) continue;
+    const c = el.center || el;
+    if (c.lat == null) continue;
+    const loc = locate(route, c.lat, c.lon);
+    if (!loc) continue;
+    if (cat === 'exit') {
+      if (loc.d > EXIT_KEEP_M) continue;
+      exits.push({
+        ref: tags.ref || '', name: tags.name || tags.exit_to || '',
+        lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), s: Math.round(loc.s), d: Math.round(loc.d),
+      });
+      continue;
+    }
+    if (loc.d > RADIUS[cat] + 300) continue;
+    const p = poiFromElement(el);
+    p.s = Math.round(loc.s);
+    p.d = Math.round(loc.d);
+    p.side = loc.side;
+    pois.push(p);
+  }
+
+  // Merge exits: both carriageways carry their own junction node with the same number.
+  exits.sort((a, b) => a.s - b.s);
+  const merged = [];
+  for (const e of exits) {
+    const twin = merged.find(m => Math.abs(m.s - e.s) < (e.ref || e.name ? 1500 : 400) &&
+      (m.ref === e.ref && (e.ref || m.name === e.name)));
+    if (twin) {
+      if (!twin.name && e.name) twin.name = e.name;
+      if (e.d < twin.d) Object.assign(twin, { lat: e.lat, lon: e.lon, s: e.s, d: e.d, name: twin.name || e.name });
+    } else merged.push({ ...e });
+  }
+  merged.sort((a, b) => a.s - b.s);
+
+  // Gas and food: if not right on the route, tie to the nearest exit nearby.
+  for (const p of pois) {
+    p.exit = -1;
+    if (p.cat === 'rest' || p.d < 40) continue;
+    let best = -1, bestD = 2500;
+    for (let i = 0; i < merged.length; i++) {
+      const e = merged[i];
+      if (Math.abs(e.s - p.s) > 5000) continue;
+      const dd = haversine(e.lat, e.lon, p.lat, p.lon);
+      if (dd < bestD) { bestD = dd; best = i; }
+    }
+    if (best >= 0) { p.exit = best; p.off = Math.round(bestD); }
+  }
+  // On a freeway (an exit within 8 km), a rest area across the road is for the
+  // other direction; on a two-lane highway you can just turn left into it.
+  for (const p of pois) {
+    if (p.cat === 'rest' && merged.some(e => Math.abs(e.s - p.s) < 8000)) p.fwy = 1;
+  }
+  pois.sort((a, b) => a.s - b.s);
+
+  const counts = { fuel: 0, rest: 0, food: 0 };
+  for (const p of pois) counts[p.cat]++;
+  return {
+    version: TRIP_VERSION,
+    created: new Date().toISOString(),
+    stops: stops.map(p => ({ name: p.name, lat: p.lat, lon: p.lon })),
+    route,
+    exits: merged,
+    pois,
+    counts,
+    gaps,
+  };
+}
+
+// --- storage -------------------------------------------------------------
+
+const K_TRIP = 'nextstop.trip.v1';
+const K_STOPS = 'nextstop.stops.v1';
+const K_PREFS = 'nextstop.prefs.v1';
+
+export function saveTrip(trip) { localStorage.setItem(K_TRIP, JSON.stringify(trip)); }
+export function loadTrip() {
+  try {
+    const t = JSON.parse(localStorage.getItem(K_TRIP));
+    return t && t.version === TRIP_VERSION ? t : null;
+  } catch { return null; }
+}
+export function deleteTrip() { localStorage.removeItem(K_TRIP); }
+
+export function saveStops(stops) { localStorage.setItem(K_STOPS, JSON.stringify(stops)); }
+export function loadStops() {
+  try {
+    const s = JSON.parse(localStorage.getItem(K_STOPS));
+    return Array.isArray(s) && s.length >= 2 ? s : DEFAULT_STOPS.map(p => ({ ...p }));
+  } catch { return DEFAULT_STOPS.map(p => ({ ...p })); }
+}
+
+export function savePrefs(p) { localStorage.setItem(K_PREFS, JSON.stringify(p)); }
+export function loadPrefs() {
+  const def = { fuel: true, rest: true, food: false };
+  try { return { ...def, ...JSON.parse(localStorage.getItem(K_PREFS)) }; } catch { return def; }
+}
+
+export function mapsUrl(lat, lon) {
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving&dir_action=navigate`;
+}
