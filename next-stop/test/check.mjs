@@ -42,13 +42,19 @@ const ctx = await browser.newContext({
   permissions: ['geolocation'], geolocation: { latitude: route.lat[0], longitude: route.lon[0], accuracy: 10 },
 });
 const errors = [];
-let overpassCalls = 0, mirrorFallbacks = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
+let overpassCalls = 0, mirrorFallbacks = 0, stalls = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
 
 await ctx.route('https://router.project-osrm.org/**', r => r.fulfill({ status: 200, contentType: 'application/json', body: fixture }));
 await ctx.route(/overpass/, async r => {
   overpassCalls++;
   // The first request to the main server fails, to exercise the mirror fallback.
   if (overpassCalls === 1 && r.request().url().includes('overpass-api.de')) { mirrorFallbacks++; return r.fulfill({ status: 504, body: 'busy' }); }
+  // Later, the main server stalls once (longer than the hedge delay): a mirror should be asked too and win.
+  if (overpassCalls === 4 && r.request().url().includes('overpass-api.de')) {
+    stalls++;
+    await new Promise(res => setTimeout(res, 2500));
+    return r.fulfill({ status: 200, contentType: 'application/json', body: '{"elements":[]}' }).catch(() => {}); // cancelled by then
+  }
   const body = new URLSearchParams(r.request().postData() || '').get('data') || '';
   if (/around:/.test(body)) aroundQueries++;
   inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -76,6 +82,10 @@ try {
   // 1. Planning screen
   await page.goto(BASE);
   await page.waitForSelector('#stops li');
+  check(/^v\d+\.\d+\.\d+$/.test(await page.locator('#titleVer').innerText()), 'version beside the title: ' + await page.locator('#titleVer').innerText());
+  // Short timings for the Overpass fallbacks (the same module instance the app uses).
+  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000 })));
+  await page.waitForSelector('#stops li');
   check(await page.locator('#stops li').count() === 3, 'default trip has three stops (ABQ, Phoenix, LA)');
   await page.screenshot({ path: path.join(out, '1-setup.png') });
 
@@ -91,7 +101,19 @@ try {
 
   // 2. Plan and download
   await page.locator('#btnPlan').click();
-  await page.waitForSelector('#tripCard:not([hidden])', { timeout: 60000 });
+  const seen = new Set();
+  const t0 = Date.now();
+  while (await page.locator('#tripCard').isHidden() && Date.now() - t0 < 60000) {
+    const txt = await page.locator('#planLog').innerText();
+    if (/done · \d+ s/.test(txt)) seen.add('count');
+    if (/waiting on [a-z.-]+ and [a-z.-]+/.test(txt)) seen.add('hedge');
+    await page.waitForTimeout(50);
+  }
+  check(seen.has('count'), 'progress shows parts done and seconds');
+  check(seen.has('hedge') && stalls === 1, 'a stalled server gets a second server asked in parallel');
+  const planLog = await page.locator('#planLog').innerText();
+  check(/Downloaded in \d+ s \(\d+ parts, from .*×/.test(planLog), 'finish message: ' + planLog.split('\n').at(-1));
+  check(Date.now() - t0 < 10000, `planned in ${((Date.now() - t0) / 1000).toFixed(1)} s despite the stall`);
   const summary = await page.locator('#tripSummary').innerText();
   console.log('     ' + summary.replace(/\n/g, '\n     '));
   check(/79[12] mi/.test(summary), 'trip length about 792 mi');
@@ -210,6 +232,21 @@ try {
   await page.waitForSelector('#tripCard:not([hidden])', { timeout: 10000 });
   check(true, 'reloads offline with the trip');
   await ctx.setOffline(false);
+
+  // 7. A new version is published: the open page switches to it by itself.
+  const swPath = path.join(root, 'sw.js');
+  const swOrig = fs.readFileSync(swPath, 'utf8');
+  try {
+    await page.evaluate(() => { window.__oldPage = true; });
+    fs.writeFileSync(swPath, swOrig.replace(/const CACHE = 'next-stop-[^']+'/, "const CACHE = 'next-stop-test-update'"));
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+    await page.waitForFunction(() => !window.__oldPage, null, { timeout: 15000 });
+    await page.waitForSelector('#tripCard:not([hidden])');
+    const caches = await page.evaluate(() => caches.keys());
+    check(caches.includes('next-stop-test-update') && caches.length === 1, 'new version installed and page reloaded onto it: ' + caches.join(', '));
+  } finally {
+    fs.writeFileSync(swPath, swOrig);
+  }
 } catch (e) {
   check(false, 'exception: ' + e.message);
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => {});

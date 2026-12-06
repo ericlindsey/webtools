@@ -24,7 +24,14 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    for the default trip, two at a time. **Do not go back to `around:` with a
    line**: the server measures every map point near the line against it and
    took 30 s or more per 100 km on a phone; tag-in-a-box lookups use its
-   indexes. Queries declare `[timeout:25]`, as the server queues long ones.
+   indexes. Queries declare `[timeout:25][maxsize:67108864]`, as the server
+   queues long or large ones. `overpass()` goes to the server that last
+   worked; on an error it moves straight to the next; if one is merely slow,
+   after 12 s the same request also goes to the next server and the first
+   good answer wins (`OVERPASS_TIMING`; each attempt gives up after 35 s).
+   The planning screen shows parts done, seconds, and which server each part
+   is waiting on, and when done how long it took and which servers answered
+   (`trip.download`), so a slow download can be diagnosed from the phone.
    The boxes over-fetch; `buildTrip` keeps stops within 1600 m (gas, food) or
    600 m (rest areas) of the precise route, and exits within 60 m.
 2. **Build the trip** (`buildTrip` in `data.js`). Every stop and exit is
@@ -63,7 +70,7 @@ style.css              dark, large type, big tap targets (used in a moving car)
 js/geo.js              distances, Douglas-Peucker, locate/pointAt/timeAt, corridor boxes, segment grid (pure; runs in Node)
 js/data.js             OSRM, Overpass (with mirrors), Nominatim; buildTrip; storage
 js/app.js              UI, GPS, direction, rendering, demo drive, wake lock
-sw.js                  offline cache for the app shell (bump CACHE with VERSION)
+sw.js                  offline copy of the app, network-first (bump CACHE with VERSION)
 manifest.webmanifest   add-to-home-screen
 icon.svg, icon-*.png   icon (PNGs rendered from the SVG with Playwright)
 test/geo.test.mjs      unit tests on the real route fixture
@@ -85,8 +92,12 @@ test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simp
   stop and only touches text that changed), never rebuilt on every fix, so a
   tap is not lost to a re-render while the car moves. Keep it that way.
 - `window.__nextStop` exposes the state for the browser check.
-- Bump `VERSION` in `app.js` and `CACHE` in `sw.js` together, or phones keep
-  the old files.
+- Bump `VERSION` in `app.js` and `CACHE` in `sw.js` together. The service
+  worker is network-first (fresh files, revalidated past GitHub Pages' 10-minute
+  HTTP cache, with the saved copy after 4 s or offline), and when a new version
+  takes over, the planning screen reloads itself once, so the owner gets a new
+  version on the first open after it is published. The version shows beside
+  the title: ask what it says before debugging a report from the phone.
 
 ## Verifying changes
 
@@ -100,10 +111,12 @@ node test/check.mjs               # browser check; screenshots in test/out/
 `check.mjs` serves the folder on port 8765, answers OSRM with the fixture and
 Overpass with `fake-overpass.mjs` after a short delay (its first Overpass call
 fails, to test the mirror fallback; it also checks two requests run at once
-and none uses `around:` with a line), then plans the default trip, runs the demo drive forward and
+and none uses `around:` with a line; the main server also stalls once, and the
+hedge to a mirror must win), then plans the default trip, runs the demo drive forward and
 back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
-reload; and on the Payson stretch (where the stand-in has no exits) that the
+reload, a newly published version taking over the open page (it rewrites
+`sw.js` for a moment and restores it); and on the Payson stretch (where the stand-in has no exits) that the
 panel shows the next stop and a rest area on the left is not flagged. It
 fails on any console error. Look at the screenshots too.
 

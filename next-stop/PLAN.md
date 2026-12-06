@@ -1,6 +1,6 @@
 # Next Stop: plan
 
-## Status (v0.1.2)
+## Status (v0.1.3)
 
 Works end to end against the real OSRM route and synthetic stops; not yet
 tried against live Overpass data or on a phone in a car.
@@ -23,7 +23,11 @@ tried against live Overpass data or on a phone in a car.
 
 - [ ] Time the download on the phone (v0.1.2 changed it from 12 slow
       around-the-line queries, 30 s+ each, to about 10 quick box queries
-      two at a time; it should now take well under a minute).
+      two at a time; v0.1.3 asks a mirror when a server is slow). It should
+      take well under a minute; the message at the end says how long and
+      which servers answered. Still "hanging at 1 of 12" was the old version
+      (the new one counts parts *done* from 0), kept by the offline copy;
+      v0.1.3 fixes updating, but v0.1.2 and older need opening twice.
 - [ ] Open it on the phone at home, plan the trip, and check the counts on the
       trip card look sensible (a few hundred gas stations, a few dozen rest
       areas, a few hundred exits).
