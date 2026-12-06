@@ -490,7 +490,7 @@ function renderStrip(all, t) {
     parts.push(`<line x1="${x}" y1="32" x2="${x}" y2="44" stroke="#8796a5" stroke-width="1"/>`);
   }
   const Y = { rest: 14, fuel: 24, food: 50 };
-  const C = { rest: '#5fd38a', fuel: '#ffb340', food: '#ff7a6b' };
+  const C = { rest: '#5fd38a', fuel: '#ffb340', food: '#c18cff' };
   for (const a of all) {
     if (a.dd < 0 || a.dd > STRIP_M || !st.prefs[a.p.cat]) continue;
     const x = (x0 + a.dd * k).toFixed(1);
