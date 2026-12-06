@@ -1,6 +1,6 @@
 # Next Stop: plan
 
-## Status (v0.1.3)
+## Status (v0.1.4)
 
 Works end to end against the real OSRM route and synthetic stops; not yet
 tried against live Overpass data or on a phone in a car.
@@ -21,6 +21,10 @@ tried against live Overpass data or on a phone in a car.
 
 ## Before the trip
 
+- [ ] Plan the trip with v0.1.4 and check there are no missing parts (v0.1.3
+      on the phone got only the first 164 miles: overpass-api.de gave 502s or
+      no answer, and the retries gave up too fast). If any are missing, try
+      **Download missing parts**, and note the "Last error".
 - [ ] Time the download on the phone (v0.1.2 changed it from 12 slow
       around-the-line queries, 30 s+ each, to about 10 quick box queries
       two at a time; v0.1.3 asks a mirror when a server is slow). It should

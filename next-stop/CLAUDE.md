@@ -25,10 +25,22 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    line**: the server measures every map point near the line against it and
    took 30 s or more per 100 km on a phone; tag-in-a-box lookups use its
    indexes. Queries declare `[timeout:25][maxsize:67108864]`, as the server
-   queues long or large ones. `overpass()` goes to the server that last
-   worked; on an error it moves straight to the next; if one is merely slow,
-   after 12 s the same request also goes to the next server and the first
-   good answer wins (`OVERPASS_TIMING`; each attempt gives up after 35 s).
+   queues long or large ones. Public servers are often busy or down (from
+   the owner's phone overpass-api.de answered 502 or nothing, and the other
+   servers turned requests away once an early version retried with no pause
+   and left abandoned requests running), so `overpass()` keeps a health score
+   per server, saved in localStorage (`serverHealth()`): an answer raises it;
+   an error or timeout lowers it and rests the server (15 s, 30 s after a
+   timeout) so no part tries it meanwhile; needing a second server because
+   one is slow lowers it a little. A request goes to the healthiest server
+   that is not resting; if it is slow, after 12 s the same request also goes
+   to the next and the first good answer wins; if all are resting it waits
+   ("all servers busy; trying again in N s"); it gives up after 3 minutes
+   (`OVERPASS_TIMING`). Failed parts are tried once more, one at a time, at
+   the end. Parts that still fail are saved as `trip.gaps` (merged mile
+   ranges, with `trip.download.lastError` shown), and **Download missing
+   parts** (`retryGaps`) fetches only those and merges them in. That needs
+   `trip.raw`: compact copies of the elements kept (only the tags used).
    The planning screen shows parts done, seconds, and which server each part
    is waiting on, and when done how long it took and which servers answered
    (`trip.download`), so a slow download can be diagnosed from the phone.
@@ -84,7 +96,7 @@ test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simp
 - Static and build-free: serve the folder and open `index.html`. No
   dependencies at all (no vendored libraries either).
 - Network services are free and keyless: OSRM demo server, Overpass
-  (`overpass-api.de`, then the `private.coffee` and `kumi.systems` mirrors),
+  (`private.coffee`, `kumi.systems`, `overpass-api.de`, reordered by health),
   Nominatim (at most one search a second: `plan()` waits between look-ups).
   Credit OpenStreetMap on the planning screen.
 - Units are US: miles, mph, feet for GPS accuracy.
