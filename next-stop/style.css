@@ -30,6 +30,7 @@ a { color: var(--accent); }
   padding: calc(8px + env(safe-area-inset-top)) 0 8px;
 }
 #bar button { white-space: nowrap; }
+#bar h1 small { font-size: 13px; font-weight: 400; }
 #bar h1 { font-size: 20px; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill {
   font-size: 14px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);

@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -159,7 +159,9 @@ function renderTripCard() {
   $('tripSummary').innerHTML = html;
 }
 
+let planning = false;
 async function plan() {
+  planning = true;
   const log = $('planLog');
   const btn = $('btnPlan');
   log.className = 'muted';
@@ -181,7 +183,8 @@ async function plan() {
     const trip = await data.planTrip(stops, msg => { log.textContent = msg; });
     data.saveTrip(trip);
     st.trip = trip;
-    log.textContent = 'Saved on this phone. It will work without signal.';
+    const dl = trip.download;
+    log.textContent = `Saved on this phone. It will work without signal.\nDownloaded in ${dl.seconds} s (${dl.requests} parts, from ${Object.entries(dl.servers).map(([k, v]) => `${k} ×${v}`).join(', ')}).`;
     renderTripCard();
     $('tripCard').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
@@ -189,6 +192,7 @@ async function plan() {
     log.textContent = (e.name === 'AbortError' ? 'The request timed out.' : e.message) + ' Check the connection and try again.';
   } finally {
     btn.disabled = false;
+    planning = false;
   }
 }
 
@@ -202,7 +206,7 @@ function show(screen) {
   $('gps').hidden = !driving;
   $('speed').hidden = !driving;
   $('btnWake').hidden = !driving || !('wakeLock' in navigator);
-  $('title').textContent = driving ? '' : 'Next Stop';
+  $('title').style.visibility = driving ? 'hidden' : '';
   window.scrollTo(0, 0);
 }
 
@@ -594,7 +598,8 @@ async function aroundSearch(box, btn) {
         e => rej(new Error(e.code === 1 ? 'Location permission is off.' : 'No GPS fix.')),
         { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }));
     box.innerHTML = '<div class="muted">Searching OpenStreetMap…</div>';
-    const els = await data.overpass(data.aroundQuery(here.lat, here.lon, 16000), 45000);
+    const { elements: els } = await data.overpass(data.aroundQuery(here.lat, here.lon, 16000),
+      text => { box.innerHTML = `<div class="muted">Searching OpenStreetMap… ${esc(text)}</div>`; });
     const near = els.map(data.poiFromElement).filter(Boolean)
       .map(p => ({ p, d: geo.haversine(here.lat, here.lon, p.lat, p.lon), b: geo.bearing(here.lat, here.lon, p.lat, p.lon) }))
       .filter(n => n.d <= 16000) // the query is a box; keep the circle
@@ -749,6 +754,7 @@ function wire() {
 
 function init() {
   $('version').textContent = `v${VERSION}`;
+  $('titleVer').textContent = `v${VERSION}`;
   renderStops();
   renderQuick();
   renderTripCard();
@@ -756,6 +762,15 @@ function init() {
   const params = new URLSearchParams(location.search);
   if (st.trip && params.has('demo')) startDrive(true);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    // When a new version's service worker takes over, reload once so the new
+    // files are in use straight away, unless driving or planning.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || planning || $('setup').hidden) return;
+      reloaded = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }
