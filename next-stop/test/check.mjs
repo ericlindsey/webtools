@@ -72,25 +72,25 @@ try {
   // 1. Planning screen
   await page.goto(BASE);
   await page.waitForSelector('#stops li');
-  check(await page.locator('#stops li').count() === 4, 'default trip has four stops (ABQ, I-17, Phoenix, LA)');
+  check(await page.locator('#stops li').count() === 3, 'default trip has three stops (ABQ, Phoenix, LA)');
   await page.screenshot({ path: path.join(out, '1-setup.png') });
 
   // Place search
   await page.locator('#btnAddStop').click();
-  await page.locator('#stops li').nth(3).locator('input').fill('San Diego');
-  await page.locator('#stops li').nth(3).locator('button', { hasText: 'Find' }).click();
+  await page.locator('#stops li').nth(2).locator('input').fill('San Diego');
+  await page.locator('#stops li').nth(2).locator('button', { hasText: 'Find' }).click();
   await page.waitForSelector('.suggest button');
   await page.locator('.suggest button').first().click();
-  check(await page.locator('#stops li').nth(3).locator('input.ok').count() === 1, 'place search fills a stop');
-  await page.locator('#stops li').nth(3).locator('button', { hasText: '✕' }).click();
-  check(await page.locator('#stops li').count() === 4, 'stop removed');
+  check(await page.locator('#stops li').nth(2).locator('input.ok').count() === 1, 'place search fills a stop');
+  await page.locator('#stops li').nth(2).locator('button', { hasText: '✕' }).click();
+  check(await page.locator('#stops li').count() === 3, 'stop removed');
 
   // 2. Plan and download
   await page.locator('#btnPlan').click();
   await page.waitForSelector('#tripCard:not([hidden])', { timeout: 60000 });
   const summary = await page.locator('#tripSummary').innerText();
   console.log('     ' + summary.replace(/\n/g, '\n     '));
-  check(/83[78] mi/.test(summary), 'trip length about 838 mi');
+  check(/79[12] mi/.test(summary), 'trip length about 792 mi');
   check(mirrorFallbacks === 1 && overpassCalls > 12, `Overpass: ${overpassCalls} calls, fell back to a mirror once`);
   const saved = await page.evaluate(() => localStorage.getItem('nextstop.trip.v1').length);
   check(saved < 1_000_000, `saved trip is ${(saved / 1024).toFixed(0)} KB`);
@@ -100,7 +100,7 @@ try {
   await page.locator('#btnDemo').click();
   await page.waitForSelector('#drive:not([hidden])');
   await page.locator('#simPlay').click(); // pause
-  await page.locator('#simPos').fill('300');
+  await page.locator('#simPos').fill('150'); // mile 119, on I-40
   await page.waitForTimeout(300);
   await page.locator('#simPlay').click(); // play a moment so direction is known
   await page.waitForTimeout(1500);
@@ -121,6 +121,24 @@ try {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(out, '3-drive.png') });
   await page.screenshot({ path: path.join(out, '3-drive-full.png'), fullPage: true });
+
+  // The Payson stretch (AZ-260, mile ~317): no exits, so the panel shows the next stop
+  await page.locator('#simPos').fill('400');
+  await page.locator('#simPlay').click();
+  await page.waitForTimeout(1200);
+  await page.locator('#simPlay').click();
+  const label = await page.locator('#heroLabel').innerText();
+  check(/^Next stop/i.test(label), 'two-lane highway: panel shows ' + label);
+  check(/No freeway exits for \d+ mi/.test(await page.locator('#exitThen').innerText()), 'then: ' + await page.locator('#exitThen').innerText());
+  const subs = (await page.locator('#list .stop .sub').allInnerTexts()).join(' | ');
+  check(/On the route|off the route/.test(subs) && !/from the exit/.test(subs.split(' | ')[0]), 'stations on the highway: ' + subs.slice(0, 80));
+  check(!(await page.locator('#list').innerText()).includes('may be other direction'), 'rest area on the left not flagged on a two-lane road');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(out, '3b-payson.png') });
+  await page.locator('#simPos').fill('150');
+  await page.locator('#simPlay').click();
+  await page.waitForTimeout(1200);
+  await page.locator('#simPlay').click();
 
   // Filters: food on, gas off
   await page.locator('#filters button', { hasText: 'Food' }).click();

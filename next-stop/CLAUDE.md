@@ -10,8 +10,9 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
 
 ## How it works
 
-1. **Plan (online, once).** The stops (default: Albuquerque → a via point on
-   I-17 → Phoenix → Los Angeles) go to OSRM for the route
+1. **Plan (online, once).** The stops (default: Albuquerque → Phoenix → Los
+   Angeles, which OSRM routes by I-40 to Holbrook, then AZ-377, AZ-260
+   through Payson and AZ-87) go to OSRM for the route
    (`overview=full`, per-segment `annotations=duration`). The route is
    simplified to 8 m and stored as parallel arrays `lat`, `lon`, `s`
    (cumulative metres) and `t` (cumulative seconds).
@@ -36,9 +37,12 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    direction, so the return trip works with the same saved trip. A stop is
    "ahead" by the `s` of the exit you leave by (or its own `s` for rest areas
    and stops right on the route); distances are along the route. A rest area
-   on the left of the direction of travel and more than 40 m off is marked
-   "may be other direction", and hidden if a rest area on your side is within
-   1.5 km. More than 800 m (plus GPS error) off the route: the list switches
+   on the left of the direction of travel, more than 40 m off, and on a
+   freeway (`fwy`: an exit within 8 km) is marked "may be other direction",
+   and hidden if a rest area on your side is within 1.5 km; on a two-lane
+   highway you can turn left into it, so it is not marked. Where the next exit
+   is more than 10 mi ahead (state highways), the big panel shows the next
+   stop instead of the exit. More than 800 m (plus GPS error) off the route: the list switches
    to the nearest saved stops by straight-line distance with compass arrows.
 4. **ETA**: distance ÷ current speed when moving over 25 mph, else the
    difference in OSRM route time (OSRM's demo server runs about 15% slow on
@@ -58,7 +62,7 @@ icon.svg, icon-*.png   icon (PNGs rendered from the SVG with Playwright)
 test/geo.test.mjs      unit tests on the real route fixture
 test/check.mjs         browser check with the network stood in
 test/fake-overpass.mjs synthetic stops for a corridor query
-test/fixtures/         a real OSRM route ABQ → I-17 → Phoenix → LA (simplified to 4 m)
+test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simplified to 4 m)
 ```
 
 ## Conventions
@@ -91,7 +95,9 @@ Overpass with `fake-overpass.mjs` (its first Overpass call fails, to test the
 mirror fallback), then plans the default trip, runs the demo drive forward and
 back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
-reload. It fails on any console error. Look at the screenshots too.
+reload; and on the Payson stretch (where the stand-in has no exits) that the
+panel shows the next stop and a rest area on the left is not flagged. It
+fails on any console error. Look at the screenshots too.
 
 The real services are not called by the checks. After changing anything in
 `data.js` that touches a query, plan a real trip in a browser with signal

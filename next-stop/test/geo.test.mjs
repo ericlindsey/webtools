@@ -25,10 +25,11 @@ test('route length and time match OSRM', () => {
 });
 
 test('locate puts known places at the right mile', () => {
-    // The I-17 via point (40 mi south of Flagstaff) is 361.9 mi in.
-  const via = locate(route, 34.72132, -111.72204);
-  assert.ok(via.d < 20, `I-17 point off by ${via.d} m`);
-  assert.ok(Math.abs(via.s / M_PER_MI - 361.9) < 1, via.s / M_PER_MI);
+    // Holbrook (leaving I-40) is about 230 mi in, Payson about 325 mi.
+  const hol = locate(route, 34.9022, -110.1593);
+  assert.ok(hol.d < 2000 && Math.abs(hol.s / M_PER_MI - 230) < 6, `Holbrook ${hol.d} m off, mile ${hol.s / M_PER_MI}`);
+  const pay = locate(route, 34.2309, -111.3251);
+  assert.ok(pay.d < 300 && Math.abs(pay.s / M_PER_MI - 325) < 8, `Payson ${pay.d} m off, mile ${pay.s / M_PER_MI}`);
   const q = locate(route, 33.6700, -114.2200);
   assert.ok(q.d < 3000, `Quartzsite ${q.d} m off`);
 });
@@ -83,11 +84,18 @@ test('buildTrip: exits merged, stops tied to exits, far stops dropped', () => {
   const fuel = trip.pois.filter(p => p.cat === 'fuel');
   assert.ok(fuel.length > 100);
   const tied = fuel.filter(p => p.exit >= 0);
-  assert.ok(tied.length / fuel.length > 0.95, `${tied.length}/${fuel.length} tied to exits`);
+  const fwyFuel = fuel.filter(p => p.name !== 'Rim Country Fuel' && p.name !== 'Payson Gas');
+  assert.ok(tied.length / fwyFuel.length > 0.95, `${tied.length}/${fwyFuel.length} tied to exits`);
   for (const p of tied) assert.ok(p.off < 700, `${p.name} ${p.off} m from its exit`);
   const rest = trip.pois.filter(p => p.cat === 'rest');
   assert.ok(rest.some(p => p.side === 1) && rest.some(p => p.side === -1));
   assert.ok(fuel.some(p => p.h24) && fuel.some(p => p.big));
+  // Off the freeways: stations not tied to exits, rest areas not marked as freeway ones.
+  const lane = fuel.filter(p => p.name === 'Rim Country Fuel' || p.name === 'Payson Gas');
+  assert.ok(lane.length > 5 && lane.every(p => p.exit === -1), 'two-lane stations stand alone');
+  const tonto = rest.filter(p => p.name === 'Tonto Rest Stop');
+  assert.ok(tonto.length > 0 && tonto.every(p => !p.fwy && p.side === -1));
+  assert.ok(rest.filter(p => p.name.startsWith('Mesa')).every(p => p.fwy));
   for (let i = 1; i < trip.pois.length; i++) assert.ok(trip.pois[i].s >= trip.pois[i - 1].s);
 });
 

@@ -24,6 +24,9 @@ function hashId(lat, lon, salt) {
 
 // With route (from buildRoute), points are snapped onto the precise road, as
 // real exits are; the query only carries the simplified line.
+// Roughly the stretch of the default route on AZ-377, AZ-260 and AZ-87.
+function twoLane(lat, lon) { return lon > -111.70 && lon < -110.20 && lat > 33.62; }
+
 export function fakeOverpass(query, route = null) {
   const m = query.match(/around:\d+,([-\d.,]+)\)/);
   if (!m) return { elements: [] };
@@ -57,9 +60,19 @@ export function fakeOverpass(query, route = null) {
         lat = p.lat; lon = p.lon; brg = p.heading;
       }
       const id = hashId(lat, lon, 0);
+      const node = (salt, [y, x], tags) => els.push({ type: 'node', id: hashId(lat, lon, salt), lat: y, lon: x, tags });
+      if (twoLane(lat, lon)) {
+        // State highways (Holbrook - Heber - Payson - Phoenix): no exits; gas
+        // in the towns, on the road or just off it; now and then a rest area
+        // on the left, which you can simply turn into.
+        const k2 = id % 5;
+        if (k2 !== 0) node(9, offset(lat, lon, brg + 90, k2 === 1 ? 20 : 300), { amenity: 'fuel', name: k2 === 1 ? 'Rim Country Fuel' : 'Payson Gas' });
+        if (k2 === 3) els.push({ type: 'way', id: hashId(lat, lon, 10), center: (([y, x]) => ({ lat: y, lon: x }))(offset(lat, lon, brg - 90, 70)), tags: { highway: 'rest_area', name: 'Tonto Rest Stop' } });
+        next += STEP;
+        continue;
+      }
       const ref = String(id % 400);
       const k = id % 12;
-      const node = (salt, [y, x], tags) => els.push({ type: 'node', id: hashId(lat, lon, salt), lat: y, lon: x, tags });
       node(1, [lat, lon], { highway: 'motorway_junction', ref });
       node(2, offset(lat, lon, brg - 90, 25), { highway: 'motorway_junction', ref, name: `Fake Rd ${ref}` });
       const gasless = (Math.floor(id / 7) % 9) === 0; // a few stretches with no gas

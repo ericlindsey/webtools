@@ -22,18 +22,19 @@ const COARSE_TOL_M = 150;    // simplification of the line sent to Overpass
 
 export const TRIP_VERSION = 1;
 
-// Places for the default trip, so it plans without a place search. The I-17
-// point keeps the Phoenix leg on I-40 / I-17 through Flagstaff: without it the
-// router prefers the state highways through Payson.
+// Places for the default trip, so it plans without a place search. With no
+// via point the router takes I-40 to Holbrook, then AZ-377, AZ-260 through
+// Payson and AZ-87 into Phoenix (419 mi). To go by Flagstaff and I-17 instead,
+// add a stop at 34.72132, -111.72204 (on I-17 southbound, 40 mi south of
+// Flagstaff; a point on the wrong carriageway would make the route U-turn).
 export const PLACES = {
   abq: { name: 'Albuquerque, NM', lat: 35.0844, lon: -106.6504 },
-  i17: { name: 'Via I-40 / I-17 (Flagstaff)', lat: 34.72132, lon: -111.72204 },
   phx: { name: 'Phoenix, AZ', lat: 33.4484, lon: -112.0740 },
   la: { name: 'Los Angeles, CA', lat: 34.0522, lon: -118.2437 },
   sd: { name: 'San Diego, CA', lat: 32.7157, lon: -117.1611 },
   ps: { name: 'Palm Springs, CA', lat: 33.8303, lon: -116.5453 },
 };
-export const DEFAULT_STOPS = ['abq', 'i17', 'phx', 'la'].map(k => ({ ...PLACES[k] }));
+export const DEFAULT_STOPS = ['abq', 'phx', 'la'].map(k => ({ ...PLACES[k] }));
 
 async function fetchTimeout(url, opts = {}, ms = 60000) {
   const ctl = new AbortController();
@@ -236,6 +237,11 @@ export function buildTrip(stops, route, elements, gaps = []) {
       if (dd < bestD) { bestD = dd; best = i; }
     }
     if (best >= 0) { p.exit = best; p.off = Math.round(bestD); }
+  }
+  // On a freeway (an exit within 8 km), a rest area across the road is for the
+  // other direction; on a two-lane highway you can just turn left into it.
+  for (const p of pois) {
+    if (p.cat === 'rest' && merged.some(e => Math.abs(e.s - p.s) < 8000)) p.fwy = 1;
   }
   pois.sort((a, b) => a.s - b.s);
 

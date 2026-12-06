@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -13,6 +13,7 @@ const LONG_GAP_MI = 40;       // warn when gas stations are this far apart
 const LIST_GROUPS = 8;        // exits / rest areas shown in the list
 const LIST_RANGE_M = 250 * MI;
 const STRIP_M = 50 * MI;
+const HERO_EXIT_M = 10 * MI;  // next exit farther than this: show the next stop instead
 
 const ICON = { fuel: '⛽', rest: '🚻', food: '🍔' };
 const CAT_LABEL = { fuel: 'Gas', rest: 'Rest area', food: 'Food' };
@@ -357,7 +358,7 @@ function stopsAhead() {
     const targetS = e ? e.s : p.s;
     const dd = ahead(targetS);
     if (dd < -100 || dd > LIST_RANGE_M + 50 * MI) continue;
-    const other = p.cat === 'rest' && p.d > 40 && p.side * st.dir < 0;
+    const other = p.cat === 'rest' && p.fwy && p.d > 40 && p.side * st.dir < 0;
     out.push({ p, e, targetS, dd, other });
   }
   out.sort((a, b) => a.dd - b.dd || (a.p.off || a.p.d) - (b.p.off || b.p.d));
@@ -378,19 +379,29 @@ function renderOnRoute() {
     if (!next || dd < next.dd) { then = next; next = { e, dd }; }
     else if (!then || dd < then.dd) then = { e, dd };
   }
-  if (next) {
+  const all = stopsAhead();
+  renderChips(all);
+  renderStrip(all, t);
+
+  // Off the freeways (no exit within 10 mi) the panel shows the next stop instead.
+  const stop = (!next || next.dd > HERO_EXIT_M) &&
+    (all.find(a => a.dd > 30 && st.prefs[a.p.cat] && !a.other) || all.find(a => a.dd > 30 && !a.other));
+  if (next && !stop) {
+    setText($('heroLabel'), 'Next exit');
     $('exitDist').innerHTML = fmtDistHtml(next.dd);
     setText($('exitName'), exitTitle(next.e));
     setText($('exitThen'), then ? `then ${exitTitle(then.e)} in ${fmtMi(then.dd)}` : `about ${fmtDur(eta(next.dd, next.e.s))}`);
+  } else if (stop) {
+    setText($('heroLabel'), `Next stop · ${CAT_LABEL[stop.p.cat]}`);
+    $('exitDist').innerHTML = fmtDistHtml(stop.dd);
+    setText($('exitName'), `${ICON[stop.p.cat]} ${stop.p.name}`);
+    setText($('exitThen'), next ? `No freeway exits for ${fmtMi(next.dd)}` : 'No more freeway exits on the route');
   } else {
+    setText($('heroLabel'), 'Next exit');
     $('exitDist').textContent = '–';
     setText($('exitName'), 'No more exits on the route');
     setText($('exitThen'), '');
   }
-
-  const all = stopsAhead();
-  renderChips(all);
-  renderStrip(all, t);
 
   // Group by exit (or by the stop itself for rest areas and stops right on the route).
   const groups = new Map();
@@ -461,6 +472,7 @@ function renderStrip(all, t) {
 
 function renderOffRoute() {
   $('exitDist').textContent = '–';
+  setText($('heroLabel'), 'Next exit');
   setText($('exitName'), 'Off the planned route');
   setText($('exitThen'), '');
   $('chips').hidden = true;
@@ -500,7 +512,7 @@ function renderGroups(groups, straight, heading) {
     if (straight) title = first.p.cat === 'rest' && first.p.big ? 'Travel plaza' : CAT_LABEL[first.p.cat];
     else if (g.e) title = exitTitle(g.e);
     else if (first.p.cat === 'rest') title = first.p.big ? 'Travel plaza' : 'Rest area';
-    else title = first.p.d < 150 ? 'On the route' : `${fmtMi(first.p.d)} off the route`;
+    else title = first.p.d < 150 ? 'On the route' : 'Just off the route';
     setText(el.querySelector('.gTitle'), title);
     let dist;
     if (straight) {
