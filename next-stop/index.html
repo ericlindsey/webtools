@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#11161c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Next Stop</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="bar">
+    <button id="btnTrip" class="ghost" hidden>‹ Trip</button>
+    <h1 id="title">Next Stop</h1>
+    <span id="gps" class="pill" hidden></span>
+    <span id="speed" class="pill" hidden></span>
+    <button id="btnWake" class="pill ghost" hidden title="Keep the screen on">Screen</button>
+  </header>
+
+  <!-- Planning: stops, download, saved trip -->
+  <section id="setup">
+    <p class="lead">Gas stations, rest areas and exits ahead on your route, from your phone's GPS. Plan the trip while you have signal: everything is saved on this phone, so it keeps working where there is no coverage.</p>
+
+    <div id="tripCard" class="card" hidden>
+      <div class="cardHead">Saved trip</div>
+      <div id="tripSummary"></div>
+      <div class="row gap">
+        <button id="btnDrive" class="primary big">Start driving</button>
+      </div>
+      <div class="row gap">
+        <button id="btnDemo" class="ghost">Demo drive</button>
+        <button id="btnDelete" class="ghost danger">Delete trip</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="cardHead">Route</div>
+      <ol id="stops"></ol>
+      <div class="row gap">
+        <button id="btnAddStop" class="ghost">+ Add stop</button>
+        <button id="btnHere" class="ghost">Start from my location</button>
+      </div>
+      <div class="row gap wrap" id="quick">
+        <span class="muted">End at:</span>
+      </div>
+      <button id="btnPlan" class="primary big">Plan &amp; download trip</button>
+      <div id="planLog" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <div class="cardHead">No trip?</div>
+      <p class="muted">Find stops round where you are now, by straight-line distance (needs signal).</p>
+      <button id="btnAroundSetup" class="ghost">Stops near me</button>
+      <div id="aroundSetupList"></div>
+    </div>
+
+    <p class="foot muted">Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Routing by <a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>. <span id="version"></span></p>
+  </section>
+
+  <!-- Driving -->
+  <section id="drive" hidden>
+    <div id="banner" class="banner" hidden></div>
+
+    <div id="simPanel" class="card" hidden>
+      <div class="cardHead">Demo drive</div>
+      <div class="row gap">
+        <button id="simPlay" class="ghost">Pause</button>
+        <label>Speed <select id="simRate">
+          <option value="1">real time</option>
+          <option value="10">10×</option>
+          <option value="30" selected>30×</option>
+          <option value="120">120×</option>
+        </select></label>
+        <label><input type="checkbox" id="simRev"> Return trip</label>
+      </div>
+      <input type="range" id="simPos" min="0" max="1000" value="0" aria-label="Position along the route">
+      <div id="simInfo" class="muted small"></div>
+    </div>
+
+    <div id="nextExit" class="card hero">
+      <div class="heroLabel">Next exit</div>
+      <div class="heroRow">
+        <div id="exitDist" class="heroDist">–</div>
+        <div class="heroText">
+          <div id="exitName">Waiting for GPS…</div>
+          <div id="exitThen" class="muted"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="chips" class="chips"></div>
+
+    <svg id="strip" viewBox="0 0 360 64" preserveAspectRatio="none" aria-label="The next 50 miles"></svg>
+
+    <div class="row gap filters" id="filters"></div>
+
+    <div id="list"></div>
+
+    <div class="card" id="dirCard">
+      <div class="row between">
+        <div><span class="muted">Heading to</span> <b id="dirTo">–</b></div>
+        <button id="btnDir" class="ghost">Reverse</button>
+      </div>
+      <div id="dirNote" class="muted small"></div>
+    </div>
+
+    <div class="card" id="aroundCard">
+      <button id="btnAround" class="ghost">Search stops near me (online)</button>
+      <div id="aroundList"></div>
+    </div>
+
+  </section>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,198 @@
+// Browser check: serves the app, stands in for the network services (OSRM from
+// a saved real route, Overpass from fake-overpass.mjs), and drives the app in
+// headless Chromium. Fails on console errors or a broken step; writes
+// screenshots to test/out/.
+//
+//   node test/check.mjs            (from the next-stop folder)
+
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildRoute } from '../js/geo.js';
+import { fakeOverpass } from './fake-overpass.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+const out = path.join(here, 'out');
+fs.mkdirSync(out, { recursive: true });
+const PORT = 8765;
+const BASE = `http://localhost:${PORT}/`;
+
+const fixture = fs.readFileSync(path.join(here, 'fixtures/route-abq-phx-la.json'), 'utf8');
+const fx = JSON.parse(fixture);
+const route = buildRoute(fx.routes[0].geometry.coordinates, fx.routes[0].legs[0].annotation.duration);
+
+let failures = 0;
+function check(ok, msg) {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
+  if (!ok) failures++;
+}
+
+const server = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: root, stdio: 'ignore' });
+await new Promise(r => setTimeout(r, 800));
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({
+  viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
+  permissions: ['geolocation'], geolocation: { latitude: route.lat[0], longitude: route.lon[0], accuracy: 10 },
+});
+const errors = [];
+let overpassCalls = 0, mirrorFallbacks = 0;
+
+await ctx.route('https://router.project-osrm.org/**', r => r.fulfill({ status: 200, contentType: 'application/json', body: fixture }));
+await ctx.route(/overpass/, async r => {
+  overpassCalls++;
+  // The first request to the main server fails, to exercise the mirror fallback.
+  if (overpassCalls === 1 && r.request().url().includes('overpass-api.de')) { mirrorFallbacks++; return r.fulfill({ status: 504, body: 'busy' }); }
+  const body = new URLSearchParams(r.request().postData() || '').get('data') || '';
+  return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fakeOverpass(body, route)) });
+});
+await ctx.route('https://nominatim.openstreetmap.org/**', r => r.fulfill({
+  status: 200, contentType: 'application/json',
+  body: JSON.stringify([{ display_name: 'San Diego, San Diego County, California, United States', lat: '32.7157', lon: '-117.1611' }]),
+}));
+await ctx.route('https://www.google.com/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>maps</title>' }));
+
+const page = await ctx.newPage();
+// (The 504 is the deliberate Overpass failure above.)
+page.on('console', m => { if (m.type() === 'error' && !/status of 504/.test(m.text())) errors.push(m.text()); });
+page.on('pageerror', e => errors.push(String(e)));
+
+const st = () => page.evaluate(() => {
+  const s = window.__nextStop;
+  return { dir: s.dir, dirAuto: s.dirAuto, s: s.loc && s.loc.s, d: s.loc && s.loc.d, trip: !!s.trip };
+});
+
+try {
+  // 1. Planning screen
+  await page.goto(BASE);
+  await page.waitForSelector('#stops li');
+  check(await page.locator('#stops li').count() === 4, 'default trip has four stops (ABQ, I-17, Phoenix, LA)');
+  await page.screenshot({ path: path.join(out, '1-setup.png') });
+
+  // Place search
+  await page.locator('#btnAddStop').click();
+  await page.locator('#stops li').nth(3).locator('input').fill('San Diego');
+  await page.locator('#stops li').nth(3).locator('button', { hasText: 'Find' }).click();
+  await page.waitForSelector('.suggest button');
+  await page.locator('.suggest button').first().click();
+  check(await page.locator('#stops li').nth(3).locator('input.ok').count() === 1, 'place search fills a stop');
+  await page.locator('#stops li').nth(3).locator('button', { hasText: '✕' }).click();
+  check(await page.locator('#stops li').count() === 4, 'stop removed');
+
+  // 2. Plan and download
+  await page.locator('#btnPlan').click();
+  await page.waitForSelector('#tripCard:not([hidden])', { timeout: 60000 });
+  const summary = await page.locator('#tripSummary').innerText();
+  console.log('     ' + summary.replace(/\n/g, '\n     '));
+  check(/83[78] mi/.test(summary), 'trip length about 838 mi');
+  check(mirrorFallbacks === 1 && overpassCalls > 12, `Overpass: ${overpassCalls} calls, fell back to a mirror once`);
+  const saved = await page.evaluate(() => localStorage.getItem('nextstop.trip.v1').length);
+  check(saved < 1_000_000, `saved trip is ${(saved / 1024).toFixed(0)} KB`);
+  await page.screenshot({ path: path.join(out, '2-planned.png') });
+
+  // 3. Demo drive, forward, paused part way along I-40
+  await page.locator('#btnDemo').click();
+  await page.waitForSelector('#drive:not([hidden])');
+  await page.locator('#simPlay').click(); // pause
+  await page.locator('#simPos').fill('300');
+  await page.waitForTimeout(300);
+  await page.locator('#simPlay').click(); // play a moment so direction is known
+  await page.waitForTimeout(1500);
+  await page.locator('#simPlay').click();
+  let s = await st();
+  check(s.dir === 1, 'demo forward: heading to Los Angeles');
+  check(/Exit \d+/.test(await page.locator('#exitName').innerText()), 'next exit shown: ' + await page.locator('#exitName').innerText());
+  check(/mi|Now/.test(await page.locator('#exitDist').innerText()), 'next exit distance: ' + (await page.locator('#exitDist').innerText()).replace('\n', ' '));
+  const groups = await page.locator('#list .group').count();
+  check(groups >= 4, `${groups} upcoming groups listed`);
+  const href = await page.locator('#list a.stop').first().getAttribute('href');
+  check(/^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=-?\d+\.\d+,-?\d+\.\d+&travelmode=driving&dir_action=navigate$/.test(href), 'stop links to Google Maps navigation');
+  const chips = await page.locator('#chips').innerText();
+  check(/Gas\s+[\d.]+ mi/.test(chips) && /Rest area\s+[\d.]+ mi/.test(chips), 'chips: ' + chips.replace(/\n/g, ' '));
+  // List distances increase down the page
+  const dists = await page.locator('#list .gDist').evaluateAll(els => els.map(e => parseFloat(e.firstChild.textContent)));
+  check(dists.every((d, i) => i === 0 || d >= dists[i - 1]), 'list in order of distance: ' + dists.join(', '));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(out, '3-drive.png') });
+  await page.screenshot({ path: path.join(out, '3-drive-full.png'), fullPage: true });
+
+  // Filters: food on, gas off
+  await page.locator('#filters button', { hasText: 'Food' }).click();
+  await page.locator('#filters button', { hasText: 'Gas' }).click();
+  await page.waitForTimeout(200);
+  const icons = await page.locator('#list .stop .ic').allInnerTexts();
+  check(!icons.includes('⛽') && icons.includes('🍔'), 'filters: no gas, food shown');
+  await page.locator('#filters button', { hasText: 'Food' }).click();
+  await page.locator('#filters button', { hasText: 'Gas' }).click();
+
+  // 4. Return trip
+  await page.locator('#simRev').check();
+  await page.locator('#simPlay').click();
+  await page.waitForTimeout(1500);
+  await page.locator('#simPlay').click();
+  s = await st();
+  check(s.dir === -1, 'return trip detected from movement');
+  check((await page.locator('#dirTo').innerText()).startsWith('Albuquerque'), 'heading to Albuquerque');
+  const rdists = await page.locator('#list .gDist').evaluateAll(els => els.map(e => parseFloat(e.firstChild.textContent)));
+  check(rdists.length >= 4 && rdists.every((d, i) => i === 0 || d >= rdists[i - 1]), 'return list in order: ' + rdists.join(', '));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(out, '4-return.png') });
+
+  // Tap a stop: opens Google Maps in a new tab
+  const [popup] = await Promise.all([ctx.waitForEvent('page'), page.locator('#list a.stop').first().click()]);
+  check(popup.url().startsWith('https://www.google.com/maps/dir/'), 'tap opens ' + popup.url().slice(0, 60) + '…');
+  await popup.close();
+
+  // 5. Real GPS (emulated): drive a few hundred metres forward near Phoenix (I-10 west)
+  await page.locator('#btnTrip').click();
+  await page.locator('#btnDrive').click();
+  const base = route.s.at(-1) * 0.58;
+  const ptAt = sv => page.evaluate(([sv]) => import('./js/geo.js').then(g => g.pointAt(window.__nextStop.trip.route, sv)), [sv]);
+  for (let k = 0; k < 8; k++) {
+    const p = await ptAt(base + k * 120);
+    await ctx.setGeolocation({ latitude: p.lat, longitude: p.lon, accuracy: 8 });
+    await page.waitForTimeout(250);
+  }
+  s = await st();
+  check(Math.abs(s.s - (base + 7 * 120)) < 30 && s.dir === 1, `GPS placed on route at mile ${(s.s / 1609.344).toFixed(1)}, forward`);
+  check(/GPS ±\d+ ft/.test(await page.locator('#gps').innerText()), 'GPS pill: ' + await page.locator('#gps').innerText());
+  await page.screenshot({ path: path.join(out, '5-gps.png') });
+
+  // Off route: 10 km north of the route
+  const p = await ptAt(base);
+  await ctx.setGeolocation({ latitude: p.lat + 0.09, longitude: p.lon, accuracy: 8 });
+  await page.waitForTimeout(500);
+  const banner = await page.locator('#banner').innerText();
+  check(/from the planned route/.test(banner), 'off-route banner: ' + banner.slice(0, 60));
+  check(await page.locator('#list .group').count() > 0, 'off route: nearest stops listed');
+  await page.screenshot({ path: path.join(out, '6-offroute.png') });
+
+  // Stops near me (live search)
+  await page.locator('#btnAround').click();
+  await page.waitForSelector('#aroundList a.stop');
+  check(await page.locator('#aroundList a.stop').count() === 4, 'stops near me listed');
+
+  // 6. Offline: reload with no network; the service worker serves the app and the trip is still there
+  await page.locator('#btnTrip').click();
+  await page.waitForTimeout(1500); // let the service worker finish caching
+  await ctx.setOffline(true);
+  await page.reload();
+  await page.waitForSelector('#tripCard:not([hidden])', { timeout: 10000 });
+  check(true, 'reloads offline with the trip');
+  await ctx.setOffline(false);
+} catch (e) {
+  check(false, 'exception: ' + e.message);
+  await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => {});
+}
+
+check(errors.length === 0, `console errors: ${errors.length ? errors.join(' | ') : 'none'}`);
+await browser.close();
+server.kill();
+console.log(failures ? `\n${failures} failed` : '\nall checks passed');
+process.exit(failures ? 1 : 0);
