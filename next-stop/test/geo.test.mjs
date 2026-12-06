@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { haversine, buildRoute, locate, timeAt, pointAt, simplifyIndices, chunkLine, M_PER_MI } from '../js/geo.js';
-import { buildTrip, poiFromElement } from '../js/data.js';
+import { haversine, buildRoute, locate, locateNear, segmentIndex, timeAt, pointAt, simplifyIndices, corridorPieces, M_PER_MI } from '../js/geo.js';
+import { buildTrip, poiFromElement, corridorRequests } from '../js/data.js';
 import { fakeOverpass } from './fake-overpass.mjs';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/route-abq-phx-la.json', import.meta.url)));
@@ -57,25 +57,72 @@ test('timeAt interpolates monotonically', () => {
   assert.ok(timeAt(route, total / 2) > 0 && timeAt(route, total / 2) < route.t.at(-1));
 });
 
-test('simplify and chunk keep the ends', () => {
+test('simplify keeps the ends; pieces join up end to end', () => {
   const idx = simplifyIndices(coords, 150);
   assert.equal(idx[0], 0); assert.equal(idx.at(-1), coords.length - 1);
   const coarse = idx.map(i => coords[i]);
-  const chunks = chunkLine(coarse, 100000);
-  assert.ok(chunks.length >= 12 && chunks.length <= 15, chunks.length);
-  assert.deepEqual(chunks[0][0], coarse[0]);
-  assert.deepEqual(chunks.at(-1).at(-1), coarse.at(-1));
+  const pieces = corridorPieces(coarse, 10000);
+  // Pieces end once they reach 10 km, so they run 10 to 12.5 km.
+  assert.ok(pieces.length >= total / 12500 && pieces.length <= total / 10000 + 1, `${pieces.length} pieces for ${total / 1000} km`);
+  assert.deepEqual(pieces[0].a, coarse[0]);
+  assert.deepEqual(pieces.at(-1).b, coarse.at(-1));
+  for (let i = 1; i < pieces.length; i++) assert.deepEqual(pieces[i].a, pieces[i - 1].b);
+});
+
+// Boxes per kind from the queries, as [s, w, n, e].
+function boxesOf(requests, kind) {
+  const out = [];
+  for (const r of requests) {
+    for (const m of r.query.matchAll(new RegExp(`\\[${kind}\\](?:\\[brand\\])?\\(([-\\d.,]+)\\)`, 'g'))) out.push(m[1].split(',').map(Number));
+  }
+  return out;
+}
+
+test('corridor requests: few, small, and covering every point near the route', () => {
+  const reqs = corridorRequests(coords);
+  assert.ok(reqs.length >= 8 && reqs.length <= 14, `${reqs.length} requests`);
+  for (const r of reqs) {
+    assert.ok(r.query.length < 8000, `query of ${r.query.length} chars`);
+    assert.ok(!/around/.test(r.query), 'no slow around-a-line filters');
+    assert.match(r.query, /\[timeout:25\]/);
+  }
+  const fuel = boxesOf(reqs, 'amenity=fuel'), rest = boxesOf(reqs, 'highway=rest_area'), exits = boxesOf(reqs, 'highway=motorway_junction');
+  assert.equal(fuel.length, rest.length); assert.equal(fuel.length, exits.length);
+  const inAny = (boxes, lat, lon) => boxes.some(([s, w, n, e]) => lat >= s && lat <= n && lon >= w && lon <= e);
+  // Every point of the precise route, and points 1600 m (gas) / 600 m (rest
+  // areas) either side of it, lie in some box.
+  for (let sv = 0; sv <= total; sv += 400) {
+    const p = pointAt(route, sv);
+    assert.ok(inAny(exits, p.lat, p.lon), `exit boxes miss mile ${(sv / M_PER_MI).toFixed(1)}`);
+    for (const [boxes, m] of [[fuel, 1600], [rest, 600]]) {
+      for (const side of [-90, 90]) {
+        const h = (p.heading + side) * Math.PI / 180;
+        const lat = p.lat + Math.cos(h) * m / 111320, lon = p.lon + Math.sin(h) * m / (111320 * Math.cos(p.lat * Math.PI / 180));
+        assert.ok(inAny(boxes, lat, lon), `boxes miss a point ${m} m off at mile ${(sv / M_PER_MI).toFixed(1)}`);
+      }
+    }
+  }
+});
+
+test('locateNear matches locate near the route and gives up far from it', () => {
+  const cells = segmentIndex(route);
+  for (const frac of [0.05, 0.3, 0.52, 0.8]) {
+    const p = pointAt(route, total * frac);
+    for (const off of [0, 0.004, 0.012]) { // up to about 1.3 km
+      const a = locate(route, p.lat + off, p.lon - off), b = locateNear(route, cells, p.lat + off, p.lon - off);
+      assert.ok(b && Math.abs(a.d - b.d) < 1 && Math.abs(a.s - b.s) < 1, `${frac} ${off}`);
+    }
+  }
+  const p = pointAt(route, total * 0.3);
+  assert.equal(locateNear(route, cells, p.lat + 0.3, p.lon), null);
 });
 
 test('buildTrip: exits merged, stops tied to exits, far stops dropped', () => {
-  const coarse = simplifyIndices(coords, 150).map(i => coords[i]);
-  const els = [];
-  for (const ch of chunkLine(coarse, 100000)) {
-    const ll = ch.map(([lon, lat]) => `${lat},${lon}`).join(',');
-    els.push(...fakeOverpass(`nwr(around:1600,${ll})[amenity=fuel];`, route).elements);
-  }
-  const trip = buildTrip([{ name: 'A', lat: 0, lon: 0 }, { name: 'B', lat: 0, lon: 0 }], route, els);
-  const juncs = els.filter(e => e.tags.highway === 'motorway_junction').length;
+  const els = new Map();
+  for (const r of corridorRequests(coords)) for (const el of fakeOverpass(r.query, route).elements) els.set(el.type + el.id, el);
+  const all = [...els.values()];
+  const juncs = all.filter(e => e.tags.highway === 'motorway_junction').length;
+  const trip = buildTrip([{ name: 'A', lat: 0, lon: 0 }, { name: 'B', lat: 0, lon: 0 }], route, all);
   assert.ok(trip.exits.length > 100 && trip.exits.length <= juncs / 2 + 5, `${trip.exits.length} exits from ${juncs} nodes`);
   // Merged exits keep the name from the twin node (bar the odd one where the
   // route doubles back through a stop and the twin lands on the other pass).

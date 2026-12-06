@@ -57,5 +57,12 @@ errors, and look at a screenshot. Each tool's CLAUDE.md lists its own checks.
   request without waiting to be asked. Put what changed, how it was checked, and
   how to try it in the description. If a pull request for the branch is already
   open, push to it and update its description instead of opening another.
+- **The owner merges a pull request as soon as it is opened**, to test it on the
+  phone from GitHub Pages, unless they say otherwise. So treat each pull request as
+  done once opened: before pushing follow-up work, check whether it was merged
+  (`gh api repos/ericlindsey/webtools/pulls/<n> --jq .merged`). If it was, start
+  the branch again from the latest `main`, bring over any commits that did not make
+  it in, and open a new pull request for them. Never assume a push to a merged
+  branch reached `main`.
 - Do not watch CI or pull request comments: this repo does not use them. The
   owner tests the pull request and reports problems in the conversation.

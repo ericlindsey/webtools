@@ -2,7 +2,7 @@
 // trip. Network: OSRM (route), Overpass (OpenStreetMap stops), Nominatim
 // (place search). All are free public services with no API key.
 
-import { buildRoute, simplifyIndices, chunkLine, locate, haversine } from './geo.js';
+import { buildRoute, simplifyIndices, corridorPieces, padBox, segmentIndex, locateNear, locate, haversine } from './geo.js';
 
 const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
@@ -12,13 +12,21 @@ const OVERPASS = [
   'https://overpass.kumi.systems/api/interpreter',
 ];
 
-// How far from the route to look, metres. The line sent to Overpass is
-// simplified (COARSE_TOL_M), so exits are fetched from a wider band and then
-// kept only if they sit on the precise route (EXIT_KEEP_M).
-export const RADIUS = { fuel: 1600, food: 1600, rest: 600, exit: 200 };
+// How far from the route to keep stops, metres (measured on the precise route).
+export const RADIUS = { fuel: 1600, food: 1600, rest: 600 };
 const EXIT_KEEP_M = 60;
-const CHUNK_M = 100000;      // corridor query length
-const COARSE_TOL_M = 150;    // simplification of the line sent to Overpass
+
+// Downloading: the simplified route is covered with small boxes, and each
+// request asks for stops by tag inside a dozen of them. Tag-in-a-box lookups
+// use Overpass's indexes and take well under a second; an "around a line"
+// query had to measure every map point near the line and took 30 s or more
+// per 100 km. The boxes are padded by the keep radius plus the
+// simplification tolerance, and buildTrip drops what is too far off.
+const COARSE_TOL_M = 150;     // simplification of the line the boxes follow
+const PIECE_M = 10000;        // one box per 10 km of route
+const BOXES_PER_REQUEST = 12; // about 120 km per request
+const PARALLEL = 2;           // requests at once (Overpass allows a couple per user)
+const PAD = { fuel: 1600 + COARSE_TOL_M + 100, rest: 600 + COARSE_TOL_M + 100, exit: COARSE_TOL_M + 50 };
 
 export const TRIP_VERSION = 1;
 
@@ -70,7 +78,7 @@ export async function fetchRoute(stops) {
 }
 
 let overpassStart = 0; // index of the mirror that last worked
-export async function overpass(query, timeoutMs = 120000) {
+export async function overpass(query, timeoutMs = 60000) {
   let lastErr = null;
   for (let k = 0; k < OVERPASS.length * 2; k++) {
     const idx = (overpassStart + k) % OVERPASS.length;
@@ -93,25 +101,44 @@ export async function overpass(query, timeoutMs = 120000) {
   throw lastErr || new Error('Overpass unavailable');
 }
 
-function corridorQuery(chunk) {
-  const ll = chunk.map(([lon, lat]) => `${lat.toFixed(5)},${lon.toFixed(5)}`).join(',');
-  return `[out:json][timeout:90];
-(
-  nwr(around:${RADIUS.fuel},${ll})[amenity=fuel];
-  nwr(around:${RADIUS.rest},${ll})[highway~"^(rest_area|services)$"];
-  node(around:${RADIUS.exit},${ll})[highway=motorway_junction];
-  nwr(around:${RADIUS.food},${ll})[amenity=fast_food][brand];
-);
-out center tags qt;`;
+const bb = b => b.map(v => v.toFixed(5)).join(',');
+
+// The requests that download the stops along a route ([lon, lat] pairs):
+// [{ query, a, b }], a and b being the ends of the stretch each one covers.
+export function corridorRequests(coords) {
+  const coarse = simplifyIndices(coords, COARSE_TOL_M).map(i => coords[i]);
+  const pieces = corridorPieces(coarse, PIECE_M);
+  const out = [];
+  for (let i = 0; i < pieces.length; i += BOXES_PER_REQUEST) {
+    const group = pieces.slice(i, i + BOXES_PER_REQUEST);
+    const lines = [];
+    for (const { box } of group) {
+      const f = bb(padBox(box, PAD.fuel)), r = bb(padBox(box, PAD.rest)), x = bb(padBox(box, PAD.exit));
+      lines.push(
+        `nwr[amenity=fuel](${f});`,
+        `nwr[amenity=fast_food][brand](${f});`,
+        `nwr[highway=rest_area](${r});`,
+        `nwr[highway=services](${r});`,
+        `node[highway=motorway_junction](${x});`,
+      );
+    }
+    out.push({
+      query: `[out:json][timeout:25];\n(\n${lines.join('\n')}\n);\nout center tags qt;`,
+      a: group[0].a, b: group[group.length - 1].b,
+    });
+  }
+  return out;
 }
 
+// Stops in a box round a point; the caller sorts and trims by distance.
 export function aroundQuery(lat, lon, radiusM) {
-  const a = `around:${radiusM},${lat.toFixed(5)},${lon.toFixed(5)}`;
-  return `[out:json][timeout:30];
+  const b = bb(padBox([lat, lon, lat, lon], radiusM));
+  return `[out:json][timeout:25]; /* stops near a point */
 (
-  nwr(${a})[amenity=fuel];
-  nwr(${a})[highway~"^(rest_area|services)$"];
-  nwr(${a})[amenity=fast_food][brand];
+  nwr[amenity=fuel](${b});
+  nwr[highway=rest_area](${b});
+  nwr[highway=services](${b});
+  nwr[amenity=fast_food][brand](${b});
 );
 out center tags qt;`;
 }
@@ -132,21 +159,28 @@ export async function planTrip(stops, onProgress = () => {}) {
     route.t = route.s.map(s => Math.round(total * s / len));
   }
 
-  const coarse = simplifyIndices(coords, COARSE_TOL_M).map(i => coords[i]);
-  const chunks = chunkLine(coarse, CHUNK_M);
+  const requests = corridorRequests(coords);
   const elements = new Map();
   const gaps = [];
-  for (let c = 0; c < chunks.length; c++) {
-    onProgress(`Downloading stops along the route… ${c + 1} of ${chunks.length}`);
-    try {
-      const els = await overpass(corridorQuery(chunks[c]));
-      for (const el of els) elements.set(el.type + el.id, el);
-    } catch (e) {
-      const a = locate(route, chunks[c][0][1], chunks[c][0][0]);
-      const b = locate(route, chunks[c].at(-1)[1], chunks[c].at(-1)[0]);
-      gaps.push([Math.round(a.s), Math.round(b.s)]);
+  let next = 0, done = 0;
+  onProgress(`Downloading stops along the route… 0 of ${requests.length}`);
+  const worker = async () => {
+    while (next < requests.length) {
+      const req = requests[next++];
+      try {
+        const els = await overpass(req.query);
+        for (const el of els) elements.set(el.type + el.id, el);
+      } catch (e) {
+        const a = locate(route, req.a[1], req.a[0]);
+        const b = locate(route, req.b[1], req.b[0]);
+        gaps.push([Math.round(a.s), Math.round(b.s)]);
+      }
+      done++;
+      onProgress(`Downloading stops along the route… ${done} of ${requests.length}`);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  gaps.sort((x, y) => x[0] - y[0]);
   onProgress('Sorting stops along the route…');
   const trip = buildTrip(stops, route, [...elements.values()], gaps);
   return trip;
@@ -188,14 +222,15 @@ export function poiFromElement(el) {
 export function buildTrip(stops, route, elements, gaps = []) {
   const exits = [];
   const pois = [];
+  const cells = segmentIndex(route);
   for (const el of elements) {
     const tags = el.tags || {};
     const cat = classify(tags);
     if (!cat) continue;
     const c = el.center || el;
     if (c.lat == null) continue;
-    const loc = locate(route, c.lat, c.lon);
-    if (!loc) continue;
+    const loc = locateNear(route, cells, c.lat, c.lon);
+    if (!loc) continue; // nowhere near the route
     if (cat === 'exit') {
       if (loc.d > EXIT_KEEP_M) continue;
       exits.push({
@@ -204,7 +239,7 @@ export function buildTrip(stops, route, elements, gaps = []) {
       });
       continue;
     }
-    if (loc.d > RADIUS[cat] + 300) continue;
+    if (loc.d > RADIUS[cat]) continue;
     const p = poiFromElement(el);
     p.s = Math.round(loc.s);
     p.d = Math.round(loc.d);

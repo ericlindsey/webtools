@@ -1,7 +1,7 @@
 // Keeps the app itself available offline (the trip data lives in localStorage).
 // Serves from the cache at once and refreshes the cache in the background, so
 // a new version arrives on the next visit with signal.
-const CACHE = 'next-stop-0.1.1';
+const CACHE = 'next-stop-0.1.2';
 const SHELL = [
   './', 'index.html', 'style.css', 'js/app.js', 'js/geo.js', 'js/data.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',

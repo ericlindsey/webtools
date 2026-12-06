@@ -147,20 +147,73 @@ export function pointAt(route, s) {
   };
 }
 
-// Split a coarse polyline into chunks of about chunkM metres (sharing their
-// end points) for corridor queries.
-export function chunkLine(coords, chunkM) {
-  const chunks = [];
+// Cover a line ([lon, lat] pairs) with small boxes for fast bounding-box
+// queries: pieces of at most pieceM metres, each { box: [south, west, north,
+// east], a, b } where a and b are the piece's end points. Pad boxes with padBox.
+export function corridorPieces(coords, pieceM) {
+  const pieces = [];
   let cur = [coords[0]], acc = 0;
+  const close = () => {
+    let s = 90, w = 180, n = -90, e = -180;
+    for (const [lon, lat] of cur) { s = Math.min(s, lat); n = Math.max(n, lat); w = Math.min(w, lon); e = Math.max(e, lon); }
+    pieces.push({ box: [s, w, n, e], a: cur[0], b: cur[cur.length - 1] });
+  };
   for (let i = 1; i < coords.length; i++) {
-    acc += haversine(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
-    cur.push(coords[i]);
-    if (acc >= chunkM && i < coords.length - 1) {
-      chunks.push(cur);
-      cur = [coords[i]];
-      acc = 0;
+    const [x0, y0] = coords[i - 1], [x1, y1] = coords[i];
+    const seg = haversine(y0, x0, y1, x1);
+    const steps = Math.max(1, Math.ceil(seg / (pieceM / 4))); // pieces end within a quarter of pieceM
+    for (let k = 1; k <= steps; k++) {
+      const f = k / steps;
+      cur.push([x0 + f * (x1 - x0), y0 + f * (y1 - y0)]);
+      acc += seg / steps;
+      if (acc >= pieceM) { close(); cur = [cur[cur.length - 1]]; acc = 0; }
     }
   }
-  if (cur.length > 1) chunks.push(cur);
-  return chunks;
+  if (cur.length > 1) close();
+  return pieces;
+}
+
+export function padBox([s, w, n, e], m) {
+  const dLat = m / 111320;
+  const dLon = m / (111320 * Math.cos(((s + n) / 2) * D2R));
+  return [s - dLat, w - dLon, n + dLat, e + dLon];
+}
+
+// A grid over the route's segments, so placing thousands of stops on the
+// route only looks at the segments near each one.
+const CELL_DEG = 0.04; // about 4.4 km north-south, 3.3 km east-west here
+
+export function segmentIndex(route) {
+  const cells = new Map();
+  for (let i = 0; i < route.lat.length - 1; i++) {
+    const y0 = Math.floor(Math.min(route.lat[i], route.lat[i + 1]) / CELL_DEG);
+    const y1 = Math.floor(Math.max(route.lat[i], route.lat[i + 1]) / CELL_DEG);
+    const x0 = Math.floor(Math.min(route.lon[i], route.lon[i + 1]) / CELL_DEG);
+    const x1 = Math.floor(Math.max(route.lon[i], route.lon[i + 1]) / CELL_DEG);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const k = y * 100000 + x;
+      let list = cells.get(k);
+      if (!list) cells.set(k, list = []);
+      list.push(i);
+    }
+  }
+  return cells;
+}
+
+// Like locate (without prevS), but only for points within about 3 km of the
+// route: returns null for anything farther.
+export function locateNear(route, cells, lat, lon) {
+  const cy = Math.floor(lat / CELL_DEG), cx = Math.floor(lon / CELL_DEG);
+  let best = null;
+  for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
+    const list = cells.get(y * 100000 + x);
+    if (!list) continue;
+    for (const i of list) {
+      const p = projectOnSegment(route, i, lat, lon);
+      if (!best || p.d < best.d) best = { i, f: p.f, d: p.d, side: p.side };
+    }
+  }
+  if (!best) return null;
+  best.s = route.s[best.i] + best.f * (route.s[best.i + 1] - route.s[best.i]);
+  return best;
 }
