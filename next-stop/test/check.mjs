@@ -42,15 +42,25 @@ const ctx = await browser.newContext({
   permissions: ['geolocation'], geolocation: { latitude: route.lat[0], longitude: route.lon[0], accuracy: 10 },
 });
 const errors = [];
-let overpassCalls = 0, mirrorFallbacks = 0, stalls = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
+let overpassCalls = 0, stalls = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
+const hostCalls = {};
+// How the stand-in servers behave. 'normal' is what the owner's phone saw:
+// overpass-api.de always answers 502; private.coffee turns the first request
+// away (429); kumi.systems stalls on its first.  'outage': after
+// two good answers, every server answers 502.
+let mode = 'normal', goodAnswers = 0;
 
 await ctx.route('https://router.project-osrm.org/**', r => r.fulfill({ status: 200, contentType: 'application/json', body: fixture }));
 await ctx.route(/overpass/, async r => {
   overpassCalls++;
-  // The first request to the main server fails, to exercise the mirror fallback.
-  if (overpassCalls === 1 && r.request().url().includes('overpass-api.de')) { mirrorFallbacks++; return r.fulfill({ status: 504, body: 'busy' }); }
-  // Later, the main server stalls once (longer than the hedge delay): a mirror should be asked too and win.
-  if (overpassCalls === 4 && r.request().url().includes('overpass-api.de')) {
+  const host = new URL(r.request().url()).hostname.replace(/^overpass\./, '');
+  const n = hostCalls[host] = (hostCalls[host] || 0) + 1;
+  const fail = status => r.fulfill({ status, body: 'busy' }).catch(() => {});
+  if (host === 'overpass-api.de') return fail(502);
+  if (mode === 'outage' && goodAnswers >= 2) return fail(502);
+  if (mode === 'normal' && host === 'private.coffee' && n === 1) return fail(429);
+  if (mode === 'normal' && host === 'kumi.systems' && n === 1) {
+    // Longer than the hedge delay: another server should be asked too and win.
     stalls++;
     await new Promise(res => setTimeout(res, 2500));
     return r.fulfill({ status: 200, contentType: 'application/json', body: '{"elements":[]}' }).catch(() => {}); // cancelled by then
@@ -60,6 +70,7 @@ await ctx.route(/overpass/, async r => {
   inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
   await new Promise(res => setTimeout(res, 150)); // a quick server
   inFlight--;
+  goodAnswers++;
   return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fakeOverpass(body, route)) });
 });
 await ctx.route('https://nominatim.openstreetmap.org/**', r => r.fulfill({
@@ -69,8 +80,8 @@ await ctx.route('https://nominatim.openstreetmap.org/**', r => r.fulfill({
 await ctx.route('https://www.google.com/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>maps</title>' }));
 
 const page = await ctx.newPage();
-// (The 504 is the deliberate Overpass failure above.)
-page.on('console', m => { if (m.type() === 'error' && !/status of 504/.test(m.text())) errors.push(m.text()); });
+// (429, 502 and 504 are the deliberate Overpass failures above.)
+page.on('console', m => { if (m.type() === 'error' && !/status of (429|502|504)/.test(m.text())) errors.push(m.text()); });
 page.on('pageerror', e => errors.push(String(e)));
 
 const st = () => page.evaluate(() => {
@@ -84,7 +95,7 @@ try {
   await page.waitForSelector('#stops li');
   check(/^v\d+\.\d+\.\d+$/.test(await page.locator('#titleVer').innerText()), 'version beside the title: ' + await page.locator('#titleVer').innerText());
   // Short timings for the Overpass fallbacks (the same module instance the app uses).
-  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000 })));
+  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000, restMs: 300, giveUpMs: 1500 })));
   await page.waitForSelector('#stops li');
   check(await page.locator('#stops li').count() === 3, 'default trip has three stops (ABQ, Phoenix, LA)');
   await page.screenshot({ path: path.join(out, '1-setup.png') });
@@ -111,18 +122,39 @@ try {
   }
   check(seen.has('count'), 'progress shows parts done and seconds');
   check(seen.has('hedge') && stalls === 1, 'a stalled server gets a second server asked in parallel');
+  check(await page.locator('#btnRetry').count() === 0, 'no missing parts, with overpass-api.de down and private.coffee busy once');
+  check((hostCalls['overpass-api.de'] || 0) <= 3, `overpass-api.de (always 502) tried only ${hostCalls['overpass-api.de'] || 0} times`);
+  const ranking = await page.evaluate(() => import('./js/data.js').then(m => m.serverHealth().map(h => h.host)));
+  check(ranking[0] !== 'overpass-api.de', 'servers ranked by how they did: ' + ranking.join(', '));
   const planLog = await page.locator('#planLog').innerText();
   check(/Downloaded in \d+ s \(\d+ parts, from .*×/.test(planLog), 'finish message: ' + planLog.split('\n').at(-1));
   check(Date.now() - t0 < 10000, `planned in ${((Date.now() - t0) / 1000).toFixed(1)} s despite the stall`);
   const summary = await page.locator('#tripSummary').innerText();
   console.log('     ' + summary.replace(/\n/g, '\n     '));
   check(/79[12] mi/.test(summary), 'trip length about 792 mi');
-  check(mirrorFallbacks === 1 && overpassCalls >= 9 && overpassCalls <= 15, `Overpass: ${overpassCalls} calls, fell back to a mirror once`);
+  check(overpassCalls >= 10 && overpassCalls <= 16, `Overpass: ${overpassCalls} calls (${JSON.stringify(hostCalls)})`);
   check(maxInFlight === 2, `two downloads at a time (max ${maxInFlight})`);
   check(aroundQueries === 0, 'no around-a-line queries');
   const saved = await page.evaluate(() => localStorage.getItem('nextstop.trip.v1').length);
   check(saved < 1_000_000, `saved trip is ${(saved / 1024).toFixed(0)} KB`);
   await page.screenshot({ path: path.join(out, '2-planned.png') });
+
+  // 2b. An outage part way through: the trip is saved with gaps, then the missing parts download.
+  const fullSummary = summary.split('\n').at(-1);
+  mode = 'outage'; goodAnswers = 0;
+  await page.locator('#btnPlan').click();
+  await page.waitForSelector('#btnRetry', { timeout: 60000 });
+  const gapText = await page.locator('#tripSummary .banner').innerText();
+  check(/download failed for miles \d+–\d+/.test(gapText) && /Last error: [a-z.-]+ answered 502/.test(gapText), 'outage: gaps and the last error shown');
+  await page.locator('#tripCard').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(out, '2b-gaps.png') });
+  const gappy = await page.evaluate(() => window.__nextStop.trip.counts.fuel);
+  mode = 'normal'; hostCalls['private.coffee'] = hostCalls['kumi.systems'] = 99; // past the scripted 429 and stall
+  await page.locator('#btnRetry').click();
+  await page.waitForFunction(() => !document.querySelector('#btnRetry'), null, { timeout: 60000 });
+  const restored = (await page.locator('#tripSummary').innerText()).split('\n').at(-1);
+  check(restored === fullSummary, `missing parts downloaded: ${gappy} gas stations back to "${restored}"`);
+  check(/All parts downloaded: tried \d+ missing parts in \d+ s/.test(await page.locator('#planLog').innerText()), 'retry message: ' + await page.locator('#planLog').innerText());
 
   // 3. Demo drive, forward, paused part way along I-40
   await page.locator('#btnDemo').click();

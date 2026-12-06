@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.3';
+const VERSION = '0.1.4';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -154,9 +154,37 @@ function renderTripCard() {
     <div class="muted">${Math.round(len / MI)} mi · about ${fmtDur(dur)} driving · saved ${esc(when)}</div>
     <div class="muted">${t.counts.fuel} gas stations · ${t.counts.rest} rest areas · ${t.exits.length} exits · ${t.counts.food} fast food</div>`;
   if (t.gaps && t.gaps.length) {
-    html += `<div class="banner">Part of the route has no stop data (the download failed for ${t.gaps.map(g => `miles ${Math.round(g[0] / MI)}–${Math.round(g[1] / MI)}`).join(', ')}). Plan the trip again to retry.</div>`;
+    const err = t.download && t.download.lastError ? ` Last error: ${t.download.lastError}.` : '';
+    html += `<div class="banner">Part of the route has no stop data: the download failed for ${t.gaps.map(g => `miles ${Math.round(g[0] / MI)}–${Math.round(g[1] / MI)}`).join(', ')}.${esc(err)}
+      ${t.raw ? '<button id="btnRetry" class="primary big">Download missing parts</button><div id="retryLog" class="small"></div>' : ' Plan the trip again to retry.'}</div>`;
   }
   $('tripSummary').innerHTML = html;
+  const retry = $('btnRetry');
+  if (retry) retry.addEventListener('click', retryMissing);
+}
+
+function downloadSummary(dl) {
+  return `Downloaded in ${dl.seconds} s (${dl.requests} parts, from ${Object.entries(dl.servers).map(([k, v]) => `${k} ×${v}`).join(', ') || 'no server'}).`;
+}
+
+async function retryMissing() {
+  const btn = $('btnRetry'), log = $('retryLog');
+  btn.disabled = true;
+  planning = true;
+  try {
+    const trip = await data.retryGaps(st.trip, msg => { log.textContent = msg; });
+    data.saveTrip(trip);
+    st.trip = trip;
+    renderTripCard();
+    $('planLog').className = 'muted';
+    const r = trip.download.retry;
+    $('planLog').textContent = `${trip.gaps.length ? 'Some parts are still missing' : 'All parts downloaded'}: tried ${r.parts} missing part${r.parts > 1 ? 's' : ''} in ${r.seconds} s.`;
+  } catch (e) {
+    log.textContent = e.message;
+    btn.disabled = false;
+  } finally {
+    planning = false;
+  }
 }
 
 let planning = false;
@@ -184,7 +212,7 @@ async function plan() {
     data.saveTrip(trip);
     st.trip = trip;
     const dl = trip.download;
-    log.textContent = `Saved on this phone. It will work without signal.\nDownloaded in ${dl.seconds} s (${dl.requests} parts, from ${Object.entries(dl.servers).map(([k, v]) => `${k} ×${v}`).join(', ')}).`;
+    log.textContent = `Saved on this phone. It will work without signal.\n${downloadSummary(dl)}`;
     renderTripCard();
     $('tripCard').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
@@ -462,7 +490,7 @@ function renderStrip(all, t) {
     parts.push(`<line x1="${x}" y1="32" x2="${x}" y2="44" stroke="#8796a5" stroke-width="1"/>`);
   }
   const Y = { rest: 14, fuel: 24, food: 50 };
-  const C = { rest: '#5fd38a', fuel: '#ffb340', food: '#ff7a6b' };
+  const C = { rest: '#5fd38a', fuel: '#ffb340', food: '#c18cff' };
   for (const a of all) {
     if (a.dd < 0 || a.dd > STRIP_M || !st.prefs[a.p.cat]) continue;
     const x = (x0 + a.dd * k).toFixed(1);

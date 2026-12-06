@@ -6,10 +6,13 @@ import { buildRoute, simplifyIndices, corridorPieces, padBox, segmentIndex, loca
 
 const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+// Public Overpass servers, in the order tried until they show how they do
+// (see serverHealth). overpass-api.de is last: from the owner's phone it often
+// answered 502 or not at all.
 const OVERPASS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
 ];
 
 // How far from the route to keep stops, metres (measured on the precise route).
@@ -77,32 +80,72 @@ export async function fetchRoute(stops) {
   return j.routes[0];
 }
 
-// Public Overpass servers are sometimes slow or busy. A request goes to the
-// server that last worked; if it fails, straight on to the next; if it is
-// merely slow, after hedgeMs the same request also goes to the next server,
-// and the first good answer wins (the others are cancelled). Each attempt
-// gives up after timeoutMs. Tests shorten these.
-export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 35000 };
-let overpassStart = 0; // index of the server that last worked
-export const hostOf = url => new URL(url).hostname.replace(/^overpass\./, ''); // overpass-api.de, private.coffee, kumi.systems
+// Public Overpass servers are sometimes slow, busy or down, and a busy one
+// answers "429" or "502" at once, so retrying straight away only burns tries.
+// Each server has a health score, saved between visits: an answer raises it;
+// an error or a timeout lowers it and rests the server for restMs (twice that
+// after a timeout), so no part tries it until then; being slow enough to need
+// a second server lowers it a little. Requests go to the healthiest server
+// that is not resting. If one is slow, after hedgeMs the same request also
+// goes to the next, and the first good answer wins. If every server is
+// resting, the request waits for the first to be free. A request gives up
+// after giveUpMs. Tests shorten these timings.
+export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 35000, restMs: 15000, giveUpMs: 180000 };
+export const hostOf = url => new URL(url).hostname.replace(/^overpass\./, ''); // private.coffee, kumi.systems, overpass-api.de
+
+const K_SERVERS = 'nextstop.servers.v1';
+const health = (() => {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(K_SERVERS)) || {}; } catch { /* first visit, or no storage */ }
+  return Object.fromEntries(OVERPASS.map(u => [u, { score: +saved[hostOf(u)] || 0, restUntil: 0 }]));
+})();
+function saveHealth() {
+  try { localStorage.setItem(K_SERVERS, JSON.stringify(Object.fromEntries(OVERPASS.map(u => [hostOf(u), health[u].score])))); } catch { /* ignore */ }
+}
+function nudge(url, by) {
+  health[url].score = Math.max(-10, Math.min(10, health[url].score + by));
+  saveHealth();
+}
+// Servers best first, for the planning screen and tests.
+export function serverHealth() {
+  return ranked().map(u => ({ host: hostOf(u), score: health[u].score, restingFor: Math.max(0, health[u].restUntil - Date.now()) }));
+}
+function ranked() {
+  return OVERPASS.slice().sort((a, b) => health[b].score - health[a].score || OVERPASS.indexOf(a) - OVERPASS.indexOf(b));
+}
 
 // Resolves to { elements, server }. onStatus(text) reports what it is waiting on.
 export function overpass(query, onStatus = () => {}) {
-  const order = OVERPASS.map((_, k) => (overpassStart + k) % OVERPASS.length);
-  const maxAttempts = order.length * 2;
+  const T = OVERPASS_TIMING;
+  const started = Date.now();
   return new Promise((resolve, reject) => {
-    const live = new Set();
-    let launched = 0, failed = 0, settled = false, hedge = null, lastErr = null;
-    const waiting = () => [...live].map(a => a.host).join(' and ');
-    const launch = () => {
-      if (settled || launched >= maxAttempts) return;
-      const idx = order[launched % order.length];
-      launched++;
-      const a = { host: hostOf(OVERPASS[idx]), ctl: new AbortController() };
-      live.add(a);
-      onStatus(`waiting on ${waiting()}${launched > 1 ? ` (try ${launched})` : ''}`);
-      const timer = setTimeout(() => a.ctl.abort(), OVERPASS_TIMING.timeoutMs);
-      fetch(OVERPASS[idx], {
+    const live = new Map(); // url -> attempt
+    let settled = false, lastErr = null, hedgeTimer = null, waitTimer = null;
+    const finish = (err, res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer); clearTimeout(waitTimer);
+      for (const a of live.values()) a.ctl.abort();
+      if (err) reject(err); else resolve(res);
+    };
+    const free = () => ranked().find(u => !live.has(u) && health[u].restUntil <= Date.now());
+    const waiting = () => `waiting on ${[...live.values()].map(a => a.host).join(' and ')}`;
+    // Keep one attempt going, or wait for a server to be free, or give up.
+    const step = () => {
+      if (settled || live.size) return;
+      const u = free();
+      if (u) return launch(u);
+      const wake = Math.min(...OVERPASS.map(x => health[x].restUntil)) - Date.now();
+      if (Date.now() + wake - started > T.giveUpMs) return finish(lastErr || new Error('no server answered'));
+      onStatus(`all servers busy; trying again in ${Math.ceil(wake / 1000)} s${lastErr ? ` (${lastErr.message})` : ''}`);
+      waitTimer = setTimeout(step, Math.max(100, wake));
+    };
+    const launch = u => {
+      const a = { host: hostOf(u), ctl: new AbortController(), timedOut: false };
+      live.set(u, a);
+      onStatus(waiting());
+      const timer = setTimeout(() => { a.timedOut = true; a.ctl.abort(); }, T.timeoutMs);
+      fetch(u, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'data=' + encodeURIComponent(query),
@@ -113,24 +156,31 @@ export function overpass(query, onStatus = () => {}) {
         if (j.remark && /error|timed out|out of memory/i.test(j.remark)) throw new Error(`${a.host}: ${j.remark}`);
         return j;
       }).then(j => {
+        live.delete(u);
         if (settled) return;
-        settled = true;
-        clearTimeout(hedge);
-        for (const o of live) if (o !== a) o.ctl.abort();
-        overpassStart = idx;
-        resolve({ elements: j.elements || [], server: a.host });
+        nudge(u, +1);
+        health[u].restUntil = 0;
+        finish(null, { elements: j.elements || [], server: a.host });
       }).catch(e => {
-        live.delete(a);
-        if (settled) return;
-        failed++;
-        lastErr = e.name === 'AbortError' ? new Error(`${a.host} did not answer in ${OVERPASS_TIMING.timeoutMs / 1000} s`) : e;
-        if (launched < maxAttempts) launch();
-        else if (failed >= launched) { settled = true; clearTimeout(hedge); reject(lastErr); }
+        live.delete(u);
+        if (settled) return; // cancelled because another server answered first
+        lastErr = a.timedOut ? new Error(`${a.host} did not answer in ${Math.round(T.timeoutMs / 1000)} s`)
+          : e instanceof TypeError ? new Error(`${a.host} could not be reached`) : e;
+        nudge(u, -2);
+        health[u].restUntil = Date.now() + (a.timedOut ? 2 : 1) * T.restMs;
+        if (live.size) onStatus(waiting());
+        step();
       }).finally(() => clearTimeout(timer));
-      clearTimeout(hedge);
-      hedge = setTimeout(launch, OVERPASS_TIMING.hedgeMs);
+      clearTimeout(hedgeTimer);
+      hedgeTimer = setTimeout(() => {
+        if (settled || live.size > 1) return;
+        const v = free();
+        if (!v) return;
+        for (const slow of live.keys()) nudge(slow, -1); // slow: let the others go first next time
+        launch(v);
+      }, T.hedgeMs);
     };
-    launch();
+    step();
   });
 }
 
@@ -176,7 +226,85 @@ export function aroundQuery(lat, lon, radiusM) {
 out center tags qt;`;
 }
 
-// Plan the whole trip: route, then stops along it, chunk by chunk.
+// Download a list of corridor requests, `parallel` at a time. Returns the
+// elements found, the requests that failed, which servers answered, and errors.
+async function download(requests, { parallel, label, onProgress }) {
+  const elements = new Map();
+  const failed = [];
+  const servers = {};
+  const errors = [];
+  let next = 0, done = 0;
+  const t0 = Date.now();
+  const status = new Map(); // worker -> what it is waiting on
+  const report = () => {
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const lines = [`${label}… ${done} of ${requests.length} done · ${secs} s`];
+    for (const v of status.values()) if (v) lines.push(v);
+    if (errors.length) lines.push(`(${errors.length} part${errors.length > 1 ? 's' : ''} failed so far; last: ${errors.at(-1)})`);
+    onProgress(lines.join('\n'));
+  };
+  const ticker = setInterval(report, 1000);
+  const worker = async w => {
+    while (next < requests.length) {
+      const req = requests[next++];
+      try {
+        const res = await overpass(req.query, text => { status.set(w, `Part ${req.n}: ${text}`); report(); });
+        for (const el of res.elements) elements.set(el.type + el.id, el);
+        servers[res.server] = (servers[res.server] || 0) + 1;
+      } catch (e) {
+        errors.push(e.message);
+        failed.push(req);
+      }
+      status.set(w, '');
+      done++;
+      report();
+    }
+  };
+  report();
+  try {
+    await Promise.all(Array.from({ length: Math.min(parallel, requests.length) }, (_, w) => worker(w)));
+  } finally {
+    clearInterval(ticker);
+  }
+  return { elements, failed, servers, errors, seconds: (Date.now() - t0) / 1000 };
+}
+
+// Download requests, then try the failed ones once more, one at a time.
+async function downloadWithRetry(requests, onProgress) {
+  const first = await download(requests, { parallel: PARALLEL, label: 'Downloading stops along the route', onProgress });
+  let { elements, failed, servers, errors, seconds } = first;
+  if (failed.length) {
+    const again = await download(failed, { parallel: 1, label: `Trying the ${failed.length} part${failed.length > 1 ? 's' : ''} that failed again`, onProgress });
+    for (const [k, el] of again.elements) elements.set(k, el);
+    for (const [k, v] of Object.entries(again.servers)) servers[k] = (servers[k] || 0) + v;
+    failed = again.failed;
+    errors = errors.concat(again.errors);
+    seconds += again.seconds;
+  }
+  return { elements, failed, servers, errors, seconds };
+}
+
+// The corridor requests for a route, numbered, each with the stretch of the
+// route it covers (metres along it).
+function routeRequests(route, coords) {
+  return corridorRequests(coords).map((r, k) => ({
+    ...r, n: k + 1,
+    range: [Math.round(locate(route, r.a[1], r.a[0]).s), Math.round(locate(route, r.b[1], r.b[0]).s)],
+  }));
+}
+
+function downloadInfo(res, requests, previous) {
+  const servers = { ...(previous ? previous.servers : {}) };
+  for (const [k, v] of Object.entries(res.servers)) servers[k] = (servers[k] || 0) + v;
+  return {
+    seconds: Math.round(res.seconds + (previous ? previous.seconds : 0)),
+    requests: requests + (previous ? previous.requests : 0),
+    servers,
+    lastError: res.errors.at(-1) || null,
+  };
+}
+
+// Plan the whole trip: route, then stops along it.
 export async function planTrip(stops, onProgress = () => {}) {
   onProgress('Finding the route…');
   const osrm = await fetchRoute(stops);
@@ -192,56 +320,42 @@ export async function planTrip(stops, onProgress = () => {}) {
     route.t = route.s.map(s => Math.round(total * s / len));
   }
 
-  const requests = corridorRequests(coords);
-  const elements = new Map();
-  const gaps = [];
-  const servers = {};
-  const errors = [];
-  let next = 0, done = 0;
-  const t0 = Date.now();
-  const status = new Map(); // worker -> what it is waiting on
-  const report = () => {
-    const secs = Math.round((Date.now() - t0) / 1000);
-    const lines = [`Downloading stops along the route… ${done} of ${requests.length} done · ${secs} s`];
-    for (const v of status.values()) if (v) lines.push(v);
-    if (errors.length) lines.push(`(${errors.length} server error${errors.length > 1 ? 's' : ''} so far; last: ${errors.at(-1)})`);
-    onProgress(lines.join('\n'));
-  };
-  const ticker = setInterval(report, 1000);
-  const worker = async w => {
-    while (next < requests.length) {
-      const n = next++;
-      const req = requests[n];
-      try {
-        const res = await overpass(req.query, text => { status.set(w, `Part ${n + 1}: ${text}`); report(); });
-        for (const el of res.elements) elements.set(el.type + el.id, el);
-        servers[res.server] = (servers[res.server] || 0) + 1;
-      } catch (e) {
-        errors.push(e.message);
-        const a = locate(route, req.a[1], req.a[0]);
-        const b = locate(route, req.b[1], req.b[0]);
-        gaps.push([Math.round(a.s), Math.round(b.s)]);
-      }
-      status.set(w, '');
-      done++;
-      report();
-    }
-  };
-  report();
-  try {
-    await Promise.all(Array.from({ length: PARALLEL }, (_, w) => worker(w)));
-  } finally {
-    clearInterval(ticker);
+  const requests = routeRequests(route, coords);
+  const res = await downloadWithRetry(requests, onProgress);
+  if (res.failed.length === requests.length) {
+    throw new Error(`Could not download the stops from OpenStreetMap (${res.errors.at(-1)}).`);
   }
-  if (gaps.length === requests.length) {
-    throw new Error(`Could not download the stops from OpenStreetMap (${errors.at(-1)}).`);
-  }
-  gaps.sort((x, y) => x[0] - y[0]);
-  const download = { seconds: Math.round((Date.now() - t0) / 1000), requests: requests.length, servers };
   onProgress('Sorting stops along the route…');
-  const trip = buildTrip(stops, route, [...elements.values()], gaps);
-  trip.download = download;
+  const trip = buildTrip(stops, route, [...res.elements.values()], mergeRanges(res.failed.map(r => r.range)));
+  trip.download = downloadInfo(res, requests.length);
   return trip;
+}
+
+// Download again only the parts of a saved trip that failed, and merge them in.
+export async function retryGaps(trip, onProgress = () => {}) {
+  if (!trip.raw) throw new Error('This trip was saved by an older version. Plan it again.');
+  const R = trip.route;
+  const coords = R.lat.map((lat, i) => [R.lon[i], lat]);
+  const requests = routeRequests(R, coords)
+    .filter(r => trip.gaps.some(([g0, g1]) => r.range[0] < g1 && r.range[1] > g0));
+  const res = await downloadWithRetry(requests, onProgress);
+  onProgress('Sorting stops along the route…');
+  const elements = new Map(trip.raw.map(el => [el.type + el.id, el]));
+  for (const [k, el] of res.elements) elements.set(k, el);
+  const fresh = buildTrip(trip.stops, R, [...elements.values()], mergeRanges(res.failed.map(r => r.range)));
+  fresh.created = trip.created;
+  fresh.download = downloadInfo(res, requests.length, trip.download);
+  fresh.download.retry = { parts: requests.length, seconds: Math.round(res.seconds) };
+  return fresh;
+}
+
+function mergeRanges(ranges) {
+  const out = [];
+  for (const [a, b] of ranges.map(([x, y]) => [Math.min(x, y), Math.max(x, y)]).sort((x, y) => x[0] - y[0])) {
+    if (out.length && a <= out.at(-1)[1] + 1) out.at(-1)[1] = Math.max(out.at(-1)[1], b);
+    else out.push([a, b]);
+  }
+  return out;
 }
 
 const BIG_STOP = /love'?s|pilot|flying ?j|petro|travel ?cent|^ta$|\bta express|buc-?ee|maverik|sapp bros|bosselman|road ranger|kwik ?trip/i;
@@ -275,11 +389,22 @@ export function poiFromElement(el) {
   return p;
 }
 
+const KEEP_TAGS = ['amenity', 'highway', 'name', 'brand', 'ref', 'exit_to', 'toilets', 'changing_table',
+  'toilets:changing_table', 'changing_table:location'];
+function slim(el) {
+  const c = el.center || el;
+  const tags = {};
+  for (const k of KEEP_TAGS) if (el.tags[k] != null) tags[k] = el.tags[k];
+  if (el.tags.opening_hours === '24/7') tags.opening_hours = '24/7';
+  return { type: el.type, id: el.id, lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), tags };
+}
+
 // Place every stop and exit along the route, drop what is too far off it,
 // merge duplicate exits, and tie each gas or food stop to the exit you leave by.
 export function buildTrip(stops, route, elements, gaps = []) {
   const exits = [];
   const pois = [];
+  const raw = []; // compact copies of the elements kept, so missing parts can be merged in later
   const cells = segmentIndex(route);
   for (const el of elements) {
     const tags = el.tags || {};
@@ -291,6 +416,7 @@ export function buildTrip(stops, route, elements, gaps = []) {
     if (!loc) continue; // nowhere near the route
     if (cat === 'exit') {
       if (loc.d > EXIT_KEEP_M) continue;
+      raw.push(slim(el));
       exits.push({
         ref: tags.ref || '', name: tags.name || tags.exit_to || '',
         lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), s: Math.round(loc.s), d: Math.round(loc.d),
@@ -298,6 +424,7 @@ export function buildTrip(stops, route, elements, gaps = []) {
       continue;
     }
     if (loc.d > RADIUS[cat]) continue;
+    raw.push(slim(el));
     const p = poiFromElement(el);
     p.s = Math.round(loc.s);
     p.d = Math.round(loc.d);
@@ -349,6 +476,7 @@ export function buildTrip(stops, route, elements, gaps = []) {
     pois,
     counts,
     gaps,
+    raw,
   };
 }
 

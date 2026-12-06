@@ -7,7 +7,7 @@
   --accent: #4fb3ff;
   --fuel: #ffb340;
   --rest: #5fd38a;
-  --food: #ff7a6b;
+  --food: #c18cff;   /* purple: far from gas orange */
   --warn: #ffcc4d;
   --danger: #ff6b6b;
 }
@@ -84,6 +84,7 @@ button.pill { min-height: 0; padding: 4px 10px; border-radius: 999px; }
 #planLog.err { color: var(--danger); }
 
 /* Driving */
+.banner .big { margin-top: 10px; }
 .banner { background: #3a3014; border: 1px solid #6b5a1e; color: var(--warn); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
 .hero { padding: 12px 14px 14px; }
 .heroLabel { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
