@@ -186,8 +186,11 @@ try {
   check(/mi|Now/.test(await page.locator('#exitDist').innerText()), 'next exit distance: ' + (await page.locator('#exitDist').innerText()).replace('\n', ' '));
   const groups = await page.locator('#list .group').count();
   check(groups >= 4, `${groups} upcoming groups listed`);
-  const href = await page.locator('#list a.stop').first().getAttribute('href');
-  check(/^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=-?\d+\.\d+,-?\d+\.\d+&travelmode=driving&dir_action=navigate$/.test(href), 'stop links to Google Maps navigation');
+  const hrefs = await page.locator('#list a.stop').evaluateAll(as => as.map(a => a.getAttribute('href')));
+  const queries = hrefs.map(h => /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=([^&]+)$/.exec(h)).map(m => m && decodeURIComponent(m[1]));
+  check(queries.length && queries.every(q => q && (/^[^,]+, \d+ Fake Rd \d+, Faketown, AZ$/.test(q) || /^-?\d+\.\d+,-?\d+\.\d+$/.test(q))),
+    'stops link to their Google Maps page by name and address, or a pin when they have neither: ' + queries.slice(0, 3).join(' | '));
+  check(queries.some(q => /Faketown/.test(q)) && queries.some(q => /^-?\d/.test(q)), 'both kinds of link seen');
   const chips = await page.locator('#chips').innerText();
   check(/Gas\s+[\d.]+ mi/.test(chips) && /Rest area\s+[\d.]+ mi/.test(chips), 'chips: ' + chips.replace(/\n/g, ' '));
   // List distances increase down the page
@@ -239,7 +242,7 @@ try {
 
   // Tap a stop: opens Google Maps in a new tab
   const [popup] = await Promise.all([ctx.waitForEvent('page'), page.locator('#list a.stop').first().click()]);
-  check(popup.url().startsWith('https://www.google.com/maps/dir/'), 'tap opens ' + popup.url().slice(0, 60) + '…');
+  check(popup.url().startsWith('https://www.google.com/maps/search/?api=1&query='), 'tap opens ' + popup.url().slice(0, 70) + '…');
   await popup.close();
 
   // 5. Real GPS (emulated): drive a few hundred metres forward near Phoenix (I-10 west)
@@ -337,6 +340,9 @@ try {
   await page.waitForTimeout(300);
   const groups9 = await page.locator('.group .gTitle').allInnerTexts();
   check(groups9.length >= 3 && !groups9.some(t => /Fake/.test(t)), 'demo drive on real stops: ' + groups9.slice(0, 4).join(' | '));
+  const q9 = (await page.locator('#list a.stop').evaluateAll(as => as.map(a => a.getAttribute('href'))))
+    .map(h => decodeURIComponent(h.split('query=')[1]));
+  check(q9.filter(q => /, Holbrook, AZ$/.test(q)).length >= 2, 'real stops link by name and address: ' + q9.slice(0, 3).join(' | '));
   await page.screenshot({ path: path.join(out, '9-bundled-drive.png') });
 } catch (e) {
   check(false, 'exception: ' + e.message);

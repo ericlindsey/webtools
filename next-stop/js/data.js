@@ -531,17 +531,26 @@ export function poiFromElement(el) {
   if (tags.changing_table === 'yes' || tags['toilets:changing_table'] === 'yes' ||
       tags['changing_table:location']) p.baby = 1;
   if (tags.toilets === 'no') p.noWC = 1;
+  // Address for the Google Maps link: "1101 W Hopi Dr, Holbrook, AZ", or at
+  // least "Holbrook, AZ" (the bundled stops carry the nearest town and state).
+  const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
+  const city = tags['addr:city'] || el.town;
+  if (street || city) p.addr = [street, city, tags['addr:state'] || el.state].filter(Boolean).join(', ');
   return p;
 }
 
 const KEEP_TAGS = ['amenity', 'highway', 'name', 'brand', 'ref', 'exit_to', 'toilets', 'changing_table',
-  'toilets:changing_table', 'changing_table:location'];
+  'toilets:changing_table', 'changing_table:location',
+  'addr:housenumber', 'addr:street', 'addr:city', 'addr:state'];
 function slim(el) {
   const c = el.center || el;
   const tags = {};
   for (const k of KEEP_TAGS) if (el.tags[k] != null) tags[k] = el.tags[k];
   if (el.tags.opening_hours === '24/7') tags.opening_hours = '24/7';
-  return { type: el.type, id: el.id, lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), tags };
+  const out = { type: el.type, id: el.id, lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), tags };
+  if (el.town) out.town = el.town;   // added by tools/build-stops.py where the address has no city
+  if (el.state) out.state = el.state;
+  return out;
 }
 
 // Place every stop and exit along the route, drop what is too far off it,
@@ -654,6 +663,12 @@ export function loadPrefs() {
   try { return { ...def, ...JSON.parse(localStorage.getItem(K_PREFS)) }; } catch { return def; }
 }
 
-export function mapsUrl(lat, lon) {
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving&dir_action=navigate`;
+// The stop's own page in Google Maps (hours, reviews, photos; Directions is
+// one tap from there). Google's search link opens a place's page when the
+// query is "name, address"; a name alone gives a list of matches, so a stop
+// with no name of its own or no address gets a pin at its position instead.
+const GENERIC_NAMES = new Set([...Object.values(DEFAULT_NAME), 'Travel plaza']);
+export function mapsUrl(p) {
+  const q = p.addr && !GENERIC_NAMES.has(p.name) ? `${p.name}, ${p.addr}` : `${p.lat},${p.lon}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
 }
