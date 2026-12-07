@@ -45,10 +45,12 @@ const errors = [];
 let overpassCalls = 0, stalls = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
 const hostCalls = {};
 // How the stand-in servers behave. 'normal' is what the owner's phone saw:
-// overpass-api.de always answers 502; lz4.overpass-api.de answers with a web page
-// (an anti-bot check) instead of JSON; private.coffee turns the first request
+// overpass-api.de always answers 502; lz4.overpass-api.de answers with
+// Overpass's own error page for a database that is not running (as
+// private.coffee and kumi.systems did); private.coffee turns the first request
 // away (429); z.overpass-api.de stalls on its first.  'outage': after two
 // good answers, every server answers 502.  'pages': every server sends a page.
+const DB_DOWN_PAGE = fs.readFileSync(new URL('./fixtures/osm3s-db-down.html', import.meta.url), 'utf8');
 const BOT_PAGE = '<!doctype html><html><head><title>Making sure you&#39;re not a bot!</title></head><body>Checking…</body></html>';
 let mode = 'normal', goodAnswers = 0;
 
@@ -61,7 +63,7 @@ await ctx.route(/overpass/, async r => {
   const sendPage = () => r.fulfill({ status: 200, contentType: 'text/html', body: BOT_PAGE }).catch(() => {});
   if (mode === 'pages') return sendPage();
   if (host === 'overpass-api.de') return fail(502);
-  if (host === 'lz4.overpass-api.de') return sendPage();
+  if (host === 'lz4.overpass-api.de') return r.fulfill({ status: 200, contentType: 'text/html', body: DB_DOWN_PAGE }).catch(() => {});
   if (mode === 'outage' && goodAnswers >= 2) return fail(502);
   if (mode === 'normal' && host === 'private.coffee' && n === 1) return fail(429);
   if (mode === 'normal' && host === 'z.overpass-api.de' && n === 1) {
@@ -82,6 +84,10 @@ await ctx.route('https://nominatim.openstreetmap.org/**', r => r.fulfill({
   status: 200, contentType: 'application/json',
   body: JSON.stringify([{ display_name: 'San Diego, San Diego County, California, United States', lat: '32.7157', lon: '-117.1611' }]),
 }));
+// The stops that come with the app (data/stops.json) cover the default trip,
+// so until step 9 an empty stand-in is served and everything is downloaded.
+const emptyBundle = r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ maxOff: 1000, lines: [], elements: [] }) });
+await ctx.route('**/data/stops.json', emptyBundle);
 await ctx.route('https://www.google.com/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>maps</title>' }));
 
 const page = await ctx.newPage();
@@ -123,15 +129,15 @@ try {
     const txt = await page.locator('#planLog').innerText();
     if (/done · \d+ s/.test(txt)) seen.add('count');
     if (/waiting on [a-z.-]+ and [a-z.-]+/.test(txt)) seen.add('hedge');
-    if (/Server problems:[^]*lz4\.overpass-api\.de sent a web page, not map data: “Making sure you're not a bot!”/.test(txt)) seen.add('page');
+    if (/Server problems:[^]*lz4\.overpass-api\.de is down \(its database is not running\): “runtime error: open64/.test(txt)) seen.add('page');
     if (/expected pattern/.test(txt)) seen.add('safari');
     await page.waitForTimeout(50);
   }
   check(seen.has('count'), 'progress shows parts done and seconds');
   check(seen.has('hedge') && stalls === 1, 'a stalled server gets a second server asked in parallel');
-  check(seen.has('page') && !seen.has('safari'), 'progress names the server that sent a web page, and what the page said');
-  check(await page.locator('#btnRetry').count() === 0, 'no missing parts, with overpass-api.de down, lz4 sending pages and private.coffee busy once');
-  check((hostCalls['lz4.overpass-api.de'] || 0) <= 2, `lz4.overpass-api.de (sends pages) tried only ${hostCalls['lz4.overpass-api.de'] || 0} times`);
+  check(seen.has('page') && !seen.has('safari'), 'progress names the server whose database is down, and quotes its error');
+  check(await page.locator('#btnRetry').count() === 0, 'no missing parts, with overpass-api.de down, lz4 down and private.coffee busy once');
+  check((hostCalls['lz4.overpass-api.de'] || 0) <= 2, `lz4.overpass-api.de (down) tried only ${hostCalls['lz4.overpass-api.de'] || 0} times`);
   check((hostCalls['overpass-api.de'] || 0) <= 3, `overpass-api.de (always 502) tried only ${hostCalls['overpass-api.de'] || 0} times`);
   const ranking = await page.evaluate(() => import('./js/data.js').then(m => m.serverHealth().map(h => h.host)));
   check(ranking[0] !== 'overpass-api.de', 'servers ranked by how they did: ' + ranking.join(', '));
@@ -304,6 +310,34 @@ try {
   await page.waitForFunction(() => !document.querySelector('#planLog.err'), null, { timeout: 5000 });
   await page.waitForSelector('#planLog.err', { timeout: 30000 });
   check(overpassCalls - before >= 5, `planning again asks every server afresh (${overpassCalls - before} calls)`);
+
+  // 9. With the real data/stops.json, the default trip plans while every server is down, asking none of them.
+  await ctx.unroute('**/data/stops.json', emptyBundle);
+  await page.reload(); // a fresh copy of the module, which has kept the empty stand-in
+  await page.waitForSelector('#stops li');
+  const calls9 = overpassCalls, t9 = Date.now();
+  await page.locator('#btnPlan').click();
+  await page.waitForFunction(() => /came with the app/.test(document.querySelector('#planLog').textContent), null, { timeout: 30000 });
+  const log9 = await page.locator('#planLog').innerText();
+  const sum9 = (await page.locator('#tripSummary').innerText()).split('\n').at(-1);
+  const n9 = sum9.match(/(\d+) gas stations · (\d+) rest areas · (\d+) exits/);
+  check(overpassCalls === calls9 && /Stops for the whole route came with the app \(OpenStreetMap of Dec 7, 2026\)/.test(log9),
+    `bundled stops: planned in ${((Date.now() - t9) / 1000).toFixed(1)} s with no Overpass call: ${log9}`);
+  check(n9 && +n9[1] > 150 && +n9[2] > 15 && +n9[3] > 150 && await page.locator('#btnRetry').count() === 0, 'bundled stops: real counts, no gaps: ' + sum9);
+  await page.locator('#tripCard').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(out, '9-bundled.png') });
+  // Demo drive on the real stops, just west of Holbrook on I-40 (screenshot to look at).
+  await page.locator('#btnDemo').click();
+  await page.waitForSelector('#drive:not([hidden])');
+  await page.locator('#simPlay').click(); // pause
+  await page.locator('#simPos').fill('285');
+  await page.locator('#simPlay').click();
+  await page.waitForTimeout(1500);
+  await page.locator('#simPlay').click();
+  await page.waitForTimeout(300);
+  const groups9 = await page.locator('.group .gTitle').allInnerTexts();
+  check(groups9.length >= 3 && !groups9.some(t => /Fake/.test(t)), 'demo drive on real stops: ' + groups9.slice(0, 4).join(' | '));
+  await page.screenshot({ path: path.join(out, '9-bundled-drive.png') });
 } catch (e) {
   check(false, 'exception: ' + e.message);
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => {});

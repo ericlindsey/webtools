@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { haversine, buildRoute, locate, locateNear, segmentIndex, timeAt, pointAt, simplifyIndices, corridorPieces, M_PER_MI } from '../js/geo.js';
-import { buildTrip, poiFromElement, corridorRequests } from '../js/data.js';
+import { buildTrip, poiFromElement, corridorRequests, pageError, prepBundle, bundleCovers, bundleElements, routeRequests } from '../js/data.js';
 import { fakeOverpass } from './fake-overpass.mjs';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/route-abq-phx-la.json', import.meta.url)));
@@ -152,4 +152,38 @@ test('poiFromElement names and flags', () => {
   assert.equal(p.name, "Love's"); assert.equal(p.big, 1); assert.equal(p.h24, 1); assert.equal(p.id, 'w2');
   assert.equal(poiFromElement({ type: 'node', id: 3, lat: 1, lon: 2, tags: { highway: 'services' } }).name, 'Travel plaza');
   assert.equal(poiFromElement({ type: 'node', id: 4, lat: 1, lon: 2, tags: { highway: 'motorway_junction' } }), null);
+});
+
+test('pageError: reads Overpass error pages and sorts down from busy', () => {
+  const down = fs.readFileSync(new URL('./fixtures/osm3s-db-down.html', import.meta.url), 'utf8'); // real, from kumi.systems
+  const e1 = pageError('kumi.systems', down);
+  assert.match(e1.message, /^kumi\.systems is down \(its database is not running\): “runtime error: open64: 2 No such file/);
+  assert.equal(e1.broken, true);
+  const busy = down.replace(/runtime error:[^<]*/, 'runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.');
+  const e2 = pageError('z.overpass-api.de', busy);
+  assert.match(e2.message, /is too busy/);
+  assert.equal(e2.broken, false);
+  const syntax = down.replace(/runtime error:[^<]*/, 'line 3: parse error: Unknown type &quot;nwx&quot;');
+  assert.match(pageError('x', syntax).message, /did not accept the query: “line 3: parse error: Unknown type "nwx"”/);
+  const bot = pageError('y', '<html><head><title>Making sure you&#39;re not a bot!</title></head></html>');
+  assert.match(bot.message, /y sent a web page, not map data: “Making sure you're not a bot!”/);
+  assert.equal(bot.broken, true);
+  assert.match(pageError('y', '').message, /an empty answer/);
+});
+
+test('bundled stops: cover the default trip, give real counts, and refuse a route off their roads', () => {
+  const b = prepBundle(JSON.parse(fs.readFileSync(new URL('../data/stops.json', import.meta.url))));
+  const reqs = routeRequests(route, coords);
+  assert.ok(reqs.every(r => bundleCovers(b, route, r.range)), 'every part of the default trip is covered');
+  const els = new Map();
+  for (const r of reqs) for (const el of bundleElements(b, r.boxes)) els.set(el.type + el.id, el);
+  const trip = buildTrip([], route, [...els.values()]);
+  const c = trip.counts;
+  assert.ok(c.fuel > 150 && c.rest > 15 && trip.exits.length > 150 && c.food > 100, JSON.stringify(c) + ` ${trip.exits.length} exits`);
+  const near = (lat, lon) => trip.pois.filter(p => p.cat === 'fuel' && Math.abs(p.lat - lat) < 0.05 && Math.abs(p.lon - lon) < 0.06);
+  for (const [town, lat, lon] of [['Holbrook', 34.90, -110.16], ['Heber', 34.43, -110.59], ['Payson', 34.23, -111.33]])
+    assert.ok(near(lat, lon).length >= 2, `gas stations in ${town}`);
+  // 3 km north of every road: not covered, so it would be downloaded.
+  const moved = buildRoute(coords.map(([lon, lat]) => [lon, lat + 0.03]), osrm.legs[0].annotation.duration);
+  assert.ok(routeRequests(moved, moved.lat.map((lat, i) => [moved.lon[i], lat])).every(r => !bundleCovers(b, moved, r.range)));
 });
