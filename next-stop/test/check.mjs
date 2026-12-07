@@ -45,9 +45,11 @@ const errors = [];
 let overpassCalls = 0, stalls = 0, inFlight = 0, maxInFlight = 0, aroundQueries = 0;
 const hostCalls = {};
 // How the stand-in servers behave. 'normal' is what the owner's phone saw:
-// overpass-api.de always answers 502; private.coffee turns the first request
-// away (429); kumi.systems stalls on its first.  'outage': after
-// two good answers, every server answers 502.
+// overpass-api.de always answers 502; lz4.overpass-api.de answers with a web page
+// (an anti-bot check) instead of JSON; private.coffee turns the first request
+// away (429); z.overpass-api.de stalls on its first.  'outage': after two
+// good answers, every server answers 502.  'pages': every server sends a page.
+const BOT_PAGE = '<!doctype html><html><head><title>Making sure you&#39;re not a bot!</title></head><body>Checking…</body></html>';
 let mode = 'normal', goodAnswers = 0;
 
 await ctx.route('https://router.project-osrm.org/**', r => r.fulfill({ status: 200, contentType: 'application/json', body: fixture }));
@@ -56,10 +58,13 @@ await ctx.route(/overpass/, async r => {
   const host = new URL(r.request().url()).hostname.replace(/^overpass\./, '');
   const n = hostCalls[host] = (hostCalls[host] || 0) + 1;
   const fail = status => r.fulfill({ status, body: 'busy' }).catch(() => {});
+  const sendPage = () => r.fulfill({ status: 200, contentType: 'text/html', body: BOT_PAGE }).catch(() => {});
+  if (mode === 'pages') return sendPage();
   if (host === 'overpass-api.de') return fail(502);
+  if (host === 'lz4.overpass-api.de') return sendPage();
   if (mode === 'outage' && goodAnswers >= 2) return fail(502);
   if (mode === 'normal' && host === 'private.coffee' && n === 1) return fail(429);
-  if (mode === 'normal' && host === 'kumi.systems' && n === 1) {
+  if (mode === 'normal' && host === 'z.overpass-api.de' && n === 1) {
     // Longer than the hedge delay: another server should be asked too and win.
     stalls++;
     await new Promise(res => setTimeout(res, 2500));
@@ -95,7 +100,7 @@ try {
   await page.waitForSelector('#stops li');
   check(/^v\d+\.\d+\.\d+$/.test(await page.locator('#titleVer').innerText()), 'version beside the title: ' + await page.locator('#titleVer').innerText());
   // Short timings for the Overpass fallbacks (the same module instance the app uses).
-  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000, restMs: 300, giveUpMs: 1500 })));
+  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000, restMs: 300, brokenMs: 60000, giveUpMs: 1500 })));
   await page.waitForSelector('#stops li');
   check(await page.locator('#stops li').count() === 3, 'default trip has three stops (ABQ, Phoenix, LA)');
   await page.screenshot({ path: path.join(out, '1-setup.png') });
@@ -118,11 +123,15 @@ try {
     const txt = await page.locator('#planLog').innerText();
     if (/done · \d+ s/.test(txt)) seen.add('count');
     if (/waiting on [a-z.-]+ and [a-z.-]+/.test(txt)) seen.add('hedge');
+    if (/Server problems:[^]*lz4\.overpass-api\.de sent a web page, not map data: “Making sure you're not a bot!”/.test(txt)) seen.add('page');
+    if (/expected pattern/.test(txt)) seen.add('safari');
     await page.waitForTimeout(50);
   }
   check(seen.has('count'), 'progress shows parts done and seconds');
   check(seen.has('hedge') && stalls === 1, 'a stalled server gets a second server asked in parallel');
-  check(await page.locator('#btnRetry').count() === 0, 'no missing parts, with overpass-api.de down and private.coffee busy once');
+  check(seen.has('page') && !seen.has('safari'), 'progress names the server that sent a web page, and what the page said');
+  check(await page.locator('#btnRetry').count() === 0, 'no missing parts, with overpass-api.de down, lz4 sending pages and private.coffee busy once');
+  check((hostCalls['lz4.overpass-api.de'] || 0) <= 2, `lz4.overpass-api.de (sends pages) tried only ${hostCalls['lz4.overpass-api.de'] || 0} times`);
   check((hostCalls['overpass-api.de'] || 0) <= 3, `overpass-api.de (always 502) tried only ${hostCalls['overpass-api.de'] || 0} times`);
   const ranking = await page.evaluate(() => import('./js/data.js').then(m => m.serverHealth().map(h => h.host)));
   check(ranking[0] !== 'overpass-api.de', 'servers ranked by how they did: ' + ranking.join(', '));
@@ -145,11 +154,11 @@ try {
   await page.locator('#btnPlan').click();
   await page.waitForSelector('#btnRetry', { timeout: 60000 });
   const gapText = await page.locator('#tripSummary .banner').innerText();
-  check(/download failed for miles \d+–\d+/.test(gapText) && /Last error: [a-z.-]+ answered 502/.test(gapText), 'outage: gaps and the last error shown');
+  check(/download failed for miles \d+–\d+/.test(gapText) && /Server problems: .*[a-z.-]+ answered 502/.test(gapText), 'outage: gaps and each server\'s problem shown');
   await page.locator('#tripCard').scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(out, '2b-gaps.png') });
   const gappy = await page.evaluate(() => window.__nextStop.trip.counts.fuel);
-  mode = 'normal'; hostCalls['private.coffee'] = hostCalls['kumi.systems'] = 99; // past the scripted 429 and stall
+  mode = 'normal'; hostCalls['private.coffee'] = hostCalls['z.overpass-api.de'] = 99; // past the scripted 429 and stall
   await page.locator('#btnRetry').click();
   await page.waitForFunction(() => !document.querySelector('#btnRetry'), null, { timeout: 60000 });
   const restored = (await page.locator('#tripSummary').innerText()).split('\n').at(-1);
@@ -279,6 +288,22 @@ try {
   } finally {
     fs.writeFileSync(swPath, swOrig);
   }
+
+  // 8. Every server sends a web page: planning stops at once and says so (the reload above reset the timings).
+  await page.evaluate(() => import('./js/data.js').then(m => Object.assign(m.OVERPASS_TIMING, { hedgeMs: 400, timeoutMs: 4000, restMs: 300, brokenMs: 60000, giveUpMs: 20000 })));
+  mode = 'pages';
+  const t8 = Date.now();
+  await page.locator('#btnPlan').click();
+  await page.waitForSelector('#planLog.err', { timeout: 30000 });
+  const failText = await page.locator('#planLog').innerText();
+  check(/sent a web page, not map data/.test(failText) && !/expected pattern/.test(failText) && Date.now() - t8 < 8000,
+    `all servers sending pages: fails in ${((Date.now() - t8) / 1000).toFixed(1)} s, not after the 20 s wait: ${failText.replace(/\n/g, ' / ')}`);
+  await page.screenshot({ path: path.join(out, '8-pages.png') });
+  const before = overpassCalls;
+  await page.locator('#btnPlan').click();
+  await page.waitForFunction(() => !document.querySelector('#planLog.err'), null, { timeout: 5000 });
+  await page.waitForSelector('#planLog.err', { timeout: 30000 });
+  check(overpassCalls - before >= 5, `planning again asks every server afresh (${overpassCalls - before} calls)`);
 } catch (e) {
   check(false, 'exception: ' + e.message);
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => {});

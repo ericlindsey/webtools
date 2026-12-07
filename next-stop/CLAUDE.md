@@ -32,13 +32,23 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    per server, saved in localStorage (`serverHealth()`): an answer raises it;
    an error or timeout lowers it and rests the server (15 s, 30 s after a
    timeout) so no part tries it meanwhile; needing a second server because
-   one is slow lowers it a little. A request goes to the healthiest server
+   one is slow lowers it a little. A server that answers with something other
+   than JSON (Safari's own message for that is "The string did not match the
+   expected pattern", which is what the owner saw), or with a refusal such as
+   403, is *broken* rather than busy: it rests 10 minutes and loses more
+   score, and the error says what it sent (the page's title, e.g. an anti-bot
+   check). When every server is resting longer than a request may still wait,
+   the request fails at once rather than waiting out the 3 minutes. Each
+   server's last problem (`serverProblems()`) is listed under the progress
+   while downloading, in the error when planning fails, and in the gap banner
+   (`trip.download.lastError`). A new tap on Plan or **Download missing parts**
+   clears the rests. A request goes to the healthiest server
    that is not resting; if it is slow, after 12 s the same request also goes
    to the next and the first good answer wins; if all are resting it waits
    ("all servers busy; trying again in N s"); it gives up after 3 minutes
    (`OVERPASS_TIMING`). Failed parts are tried once more, one at a time, at
    the end. Parts that still fail are saved as `trip.gaps` (merged mile
-   ranges, with `trip.download.lastError` shown), and **Download missing
+   ranges), and **Download missing
    parts** (`retryGaps`) fetches only those and merges them in. That needs
    `trip.raw`: compact copies of the elements kept (only the tags used).
    The planning screen shows parts done, seconds, and which server each part
@@ -96,7 +106,10 @@ test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simp
 - Static and build-free: serve the folder and open `index.html`. No
   dependencies at all (no vendored libraries either).
 - Network services are free and keyless: OSRM demo server, Overpass
-  (`private.coffee`, `kumi.systems`, `overpass-api.de`, reordered by health),
+  (`private.coffee`, `z.overpass-api.de`, `lz4.overpass-api.de`,
+  `kumi.systems`, `overpass-api.de`, reordered by health; z and lz4 are the two
+  machines behind overpass-api.de, asked directly as the front door often
+  answered 502),
   Nominatim (at most one search a second: `plan()` waits between look-ups).
   Credit OpenStreetMap on the planning screen.
 - Units are US: miles, mph, feet for GPS accuracy.
@@ -121,14 +134,17 @@ node test/check.mjs               # browser check; screenshots in test/out/
 ```
 
 `check.mjs` serves the folder on port 8765, answers OSRM with the fixture and
-Overpass with `fake-overpass.mjs` after a short delay (its first Overpass call
-fails, to test the mirror fallback; it also checks two requests run at once
-and none uses `around:` with a line; the main server also stalls once, and the
-hedge to a mirror must win), then plans the default trip, runs the demo drive forward and
+Overpass with `fake-overpass.mjs` after a short delay. The stand-in servers
+misbehave as the real ones did: overpass-api.de always answers 502,
+private.coffee turns the first request away (429), z.overpass-api.de stalls
+once (the hedge to another server must win), and lz4.overpass-api.de answers
+with an anti-bot web page, which the progress must name. It also checks two
+requests run at once and none uses `around:` with a line. Then it plans the default trip, runs the demo drive forward and
 back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
 reload, a newly published version taking over the open page (it rewrites
-`sw.js` for a moment and restores it); and on the Payson stretch (where the stand-in has no exits) that the
+`sw.js` for a moment and restores it), that planning fails at once and lists
+each server's problem when every server sends a web page; and on the Payson stretch (where the stand-in has no exits) that the
 panel shows the next stop and a rest area on the left is not flagged. It
 fails on any console error. Look at the screenshots too.
 

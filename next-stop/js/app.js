@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.4';
+const VERSION = '0.1.5';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -154,7 +154,7 @@ function renderTripCard() {
     <div class="muted">${Math.round(len / MI)} mi · about ${fmtDur(dur)} driving · saved ${esc(when)}</div>
     <div class="muted">${t.counts.fuel} gas stations · ${t.counts.rest} rest areas · ${t.exits.length} exits · ${t.counts.food} fast food</div>`;
   if (t.gaps && t.gaps.length) {
-    const err = t.download && t.download.lastError ? ` Last error: ${t.download.lastError}.` : '';
+    const err = t.download && t.download.lastError ? ` Server problems: ${t.download.lastError}.` : '';
     html += `<div class="banner">Part of the route has no stop data: the download failed for ${t.gaps.map(g => `miles ${Math.round(g[0] / MI)}–${Math.round(g[1] / MI)}`).join(', ')}.${esc(err)}
       ${t.raw ? '<button id="btnRetry" class="primary big">Download missing parts</button><div id="retryLog" class="small"></div>' : ' Plan the trip again to retry.'}</div>`;
   }
@@ -217,7 +217,11 @@ async function plan() {
     $('tripCard').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
     log.className = 'err';
-    log.textContent = (e.name === 'AbortError' ? 'The request timed out.' : e.message) + ' Check the connection and try again.';
+    // Servers that answered with the wrong thing are not a connection problem.
+    const hint = /sent a web page|sent something other|answered [1-9]/.test(e.message)
+      ? '\nThe map servers are refusing for now: try again in a few minutes, or on another connection (Wi-Fi or cellular).'
+      : ' Check the connection and try again.';
+    log.textContent = (e.name === 'AbortError' ? 'The request timed out.' : e.message) + hint;
   } finally {
     btn.disabled = false;
     planning = false;

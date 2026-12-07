@@ -7,10 +7,13 @@ import { buildRoute, simplifyIndices, corridorPieces, padBox, segmentIndex, loca
 const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 // Public Overpass servers, in the order tried until they show how they do
-// (see serverHealth). overpass-api.de is last: from the owner's phone it often
-// answered 502 or not at all.
+// (see serverHealth). overpass-api.de is only a front door that hands each
+// request to z or lz4 in turn; from the owner's phone it often answered 502 or
+// not at all, so z and lz4 are also asked directly, and the front door is last.
 const OVERPASS = [
   'https://overpass.private.coffee/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass-api.de/api/interpreter',
 ];
@@ -89,15 +92,20 @@ export async function fetchRoute(stops) {
 // that is not resting. If one is slow, after hedgeMs the same request also
 // goes to the next, and the first good answer wins. If every server is
 // resting, the request waits for the first to be free. A request gives up
-// after giveUpMs. Tests shorten these timings.
-export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 35000, restMs: 15000, giveUpMs: 180000 };
-export const hostOf = url => new URL(url).hostname.replace(/^overpass\./, ''); // private.coffee, kumi.systems, overpass-api.de
+// after giveUpMs. A server that answers with something other than map data
+// (a web page: an error page or an anti-bot check) or a refusal like 403 is
+// broken rather than busy, and rests for brokenMs; when every server is
+// resting longer than a request may wait, the request fails at once. Tests
+// shorten these timings.
+export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 35000, restMs: 15000, brokenMs: 600000, giveUpMs: 180000 };
+export const hostOf = url => new URL(url).hostname.replace(/^overpass\./, ''); // private.coffee, z.overpass-api.de, …
+const BUSY = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 const K_SERVERS = 'nextstop.servers.v1';
 const health = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(K_SERVERS)) || {}; } catch { /* first visit, or no storage */ }
-  return Object.fromEntries(OVERPASS.map(u => [u, { score: +saved[hostOf(u)] || 0, restUntil: 0 }]));
+  return Object.fromEntries(OVERPASS.map(u => [u, { score: +saved[hostOf(u)] || 0, restUntil: 0, problem: '' }]));
 })();
 function saveHealth() {
   try { localStorage.setItem(K_SERVERS, JSON.stringify(Object.fromEntries(OVERPASS.map(u => [hostOf(u), health[u].score])))); } catch { /* ignore */ }
@@ -108,7 +116,18 @@ function nudge(url, by) {
 }
 // Servers best first, for the planning screen and tests.
 export function serverHealth() {
-  return ranked().map(u => ({ host: hostOf(u), score: health[u].score, restingFor: Math.max(0, health[u].restUntil - Date.now()) }));
+  return ranked().map(u => ({ host: hostOf(u), score: health[u].score, restingFor: Math.max(0, health[u].restUntil - Date.now()), problem: health[u].problem }));
+}
+// Each server's last problem, one line each (only servers with one).
+export function serverProblems() {
+  return OVERPASS.filter(u => health[u].problem).map(u => health[u].problem);
+}
+
+// What a server sent instead of data: the page title, or the start of the text.
+function describePage(text) {
+  const t = (text.match(/<title[^>]*>([^<]*)/i) || [])[1] || text.replace(/<[^>]*>/g, ' ');
+  const words = t.replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return words ? `“${words.slice(0, 70)}${words.length > 70 ? '…' : ''}”` : 'an empty answer';
 }
 function ranked() {
   return OVERPASS.slice().sort((a, b) => health[b].score - health[a].score || OVERPASS.indexOf(a) - OVERPASS.indexOf(b));
@@ -137,7 +156,7 @@ export function overpass(query, onStatus = () => {}) {
       if (u) return launch(u);
       const wake = Math.min(...OVERPASS.map(x => health[x].restUntil)) - Date.now();
       if (Date.now() + wake - started > T.giveUpMs) return finish(lastErr || new Error('no server answered'));
-      onStatus(`all servers busy; trying again in ${Math.ceil(wake / 1000)} s${lastErr ? ` (${lastErr.message})` : ''}`);
+      onStatus(`all servers busy; trying again in ${Math.ceil(wake / 1000)} s`);
       waitTimer = setTimeout(step, Math.max(100, wake));
     };
     const launch = u => {
@@ -151,8 +170,15 @@ export function overpass(query, onStatus = () => {}) {
         body: 'data=' + encodeURIComponent(query),
         signal: a.ctl.signal,
       }).then(async r => {
-        if (!r.ok) throw new Error(`${a.host} answered ${r.status}`);
-        const j = await r.json();
+        if (!r.ok) throw Object.assign(new Error(`${a.host} answered ${r.status}`), { broken: !BUSY.has(r.status) });
+        // Read as text first: Safari's own message for a page that is not JSON
+        // ("The string did not match the expected pattern") says nothing useful.
+        const text = await r.text();
+        let j;
+        try { j = JSON.parse(text); } catch {
+          throw Object.assign(new Error(`${a.host} sent a web page, not map data: ${describePage(text)}`), { broken: true });
+        }
+        if (!j || !Array.isArray(j.elements)) throw Object.assign(new Error(`${a.host} sent something other than map data`), { broken: true });
         if (j.remark && /error|timed out|out of memory/i.test(j.remark)) throw new Error(`${a.host}: ${j.remark}`);
         return j;
       }).then(j => {
@@ -160,14 +186,16 @@ export function overpass(query, onStatus = () => {}) {
         if (settled) return;
         nudge(u, +1);
         health[u].restUntil = 0;
+        health[u].problem = '';
         finish(null, { elements: j.elements || [], server: a.host });
       }).catch(e => {
         live.delete(u);
         if (settled) return; // cancelled because another server answered first
         lastErr = a.timedOut ? new Error(`${a.host} did not answer in ${Math.round(T.timeoutMs / 1000)} s`)
           : e instanceof TypeError ? new Error(`${a.host} could not be reached`) : e;
-        nudge(u, -2);
-        health[u].restUntil = Date.now() + (a.timedOut ? 2 : 1) * T.restMs;
+        nudge(u, e.broken ? -4 : -2);
+        health[u].restUntil = Date.now() + (e.broken ? T.brokenMs : (a.timedOut ? 2 : 1) * T.restMs);
+        health[u].problem = lastErr.message;
         if (live.size) onStatus(waiting());
         step();
       }).finally(() => clearTimeout(timer));
@@ -240,7 +268,9 @@ async function download(requests, { parallel, label, onProgress }) {
     const secs = Math.round((Date.now() - t0) / 1000);
     const lines = [`${label}… ${done} of ${requests.length} done · ${secs} s`];
     for (const v of status.values()) if (v) lines.push(v);
-    if (errors.length) lines.push(`(${errors.length} part${errors.length > 1 ? 's' : ''} failed so far; last: ${errors.at(-1)})`);
+    if (errors.length) lines.push(`${errors.length} part${errors.length > 1 ? 's' : ''} failed so far.`);
+    const problems = serverProblems();
+    if (problems.length) lines.push('Server problems:', ...problems.map(p => `· ${p}`));
     onProgress(lines.join('\n'));
   };
   const ticker = setInterval(report, 1000);
@@ -271,6 +301,8 @@ async function download(requests, { parallel, label, onProgress }) {
 
 // Download requests, then try the failed ones once more, one at a time.
 async function downloadWithRetry(requests, onProgress) {
+  // A new tap on Plan or Download missing parts gives every server a fresh chance.
+  for (const u of OVERPASS) health[u].restUntil = 0;
   const first = await download(requests, { parallel: PARALLEL, label: 'Downloading stops along the route', onProgress });
   let { elements, failed, servers, errors, seconds } = first;
   if (failed.length) {
@@ -300,7 +332,7 @@ function downloadInfo(res, requests, previous) {
     seconds: Math.round(res.seconds + (previous ? previous.seconds : 0)),
     requests: requests + (previous ? previous.requests : 0),
     servers,
-    lastError: res.errors.at(-1) || null,
+    lastError: res.failed.length ? (serverProblems().join('; ') || res.errors.at(-1) || null) : null,
   };
 }
 
@@ -323,7 +355,9 @@ export async function planTrip(stops, onProgress = () => {}) {
   const requests = routeRequests(route, coords);
   const res = await downloadWithRetry(requests, onProgress);
   if (res.failed.length === requests.length) {
-    throw new Error(`Could not download the stops from OpenStreetMap (${res.errors.at(-1)}).`);
+    const problems = serverProblems();
+    throw new Error('Could not download the stops from OpenStreetMap. ' +
+      (problems.length ? 'Server problems:\n' + problems.map(p => `· ${p}`).join('\n') : `${res.errors.at(-1)}.`));
   }
   onProgress('Sorting stops along the route…');
   const trip = buildTrip(stops, route, [...res.elements.values()], mergeRanges(res.failed.map(r => r.range)));

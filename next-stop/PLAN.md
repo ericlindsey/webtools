@@ -1,6 +1,6 @@
 # Next Stop: plan
 
-## Status (v0.1.4)
+## Status (v0.1.5)
 
 Works end to end against the real OSRM route and synthetic stops; not yet
 tried against live Overpass data or on a phone in a car.
@@ -21,10 +21,15 @@ tried against live Overpass data or on a phone in a car.
 
 ## Before the trip
 
-- [ ] Plan the trip with v0.1.4 and check there are no missing parts (v0.1.3
+- [ ] Plan the trip with v0.1.5 and check there are no missing parts (v0.1.3
       on the phone got only the first 164 miles: overpass-api.de gave 502s or
-      no answer, and the retries gave up too fast). If any are missing, try
-      **Download missing parts**, and note the "Last error".
+      no answer, and the retries gave up too fast; v0.1.4 then showed "The
+      string did not match the expected pattern": a server answering with a
+      web page instead of data, which v0.1.5 now names). If it fails or parts
+      are missing, note the "Server problems" lines: what each server sent.
+      If every server sends a page (an anti-bot check), try the other
+      connection (Wi-Fi or cellular); if that is the usual answer from the
+      phone, the next step is a different source for the stop data.
 - [ ] Time the download on the phone (v0.1.2 changed it from 12 slow
       around-the-line queries, 30 s+ each, to about 10 quick box queries
       two at a time; v0.1.3 asks a mirror when a server is slow). It should
