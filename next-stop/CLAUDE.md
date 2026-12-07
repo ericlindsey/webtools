@@ -32,12 +32,19 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    per server, saved in localStorage (`serverHealth()`): an answer raises it;
    an error or timeout lowers it and rests the server (15 s, 30 s after a
    timeout) so no part tries it meanwhile; needing a second server because
-   one is slow lowers it a little. A server that answers with something other
+   one is slow lowers it a little. A request waits up to 75 s for an answer:
+   when capacity is short the working servers queue requests, and answers
+   after 40 s are common then. A server that answers with something other
    than JSON (Safari's own message for that is "The string did not match the
    expected pattern", which is what the owner saw), or with a refusal such as
    403, is *broken* rather than busy: it rests 10 minutes and loses more
-   score, and the error says what it sent (the page's title, e.g. an anti-bot
-   check). When every server is resting longer than a request may still wait,
+   score, and the error says what it sent (`pageError`: the page's title,
+   e.g. an anti-bot check). Overpass reports some errors itself as an HTML
+   page titled "OSM3S Response", even for `[out:json]`; its "Error:" line is
+   quoted and sorted: "open64: 2 No such file or directory …osm3s_osm_base"
+   means that server's database is not running (private.coffee and
+   kumi.systems in December 2026, even for `node(1)`), so it is broken;
+   "too busy", "timeout" or "rate_limited" is only busy. When every server is resting longer than a request may still wait,
    the request fails at once rather than waiting out the 3 minutes. Each
    server's last problem (`serverProblems()`) is listed under the progress
    while downloading, in the error when planning fails, and in the gap banner
@@ -98,7 +105,8 @@ icon.svg, icon-*.png   icon (PNGs rendered from the SVG with Playwright)
 test/geo.test.mjs      unit tests on the real route fixture
 test/check.mjs         browser check with the network stood in
 test/fake-overpass.mjs synthetic stops along the route, answered by box like Overpass
-test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simplified to 4 m)
+test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simplified to 4 m),
+                       and a real Overpass error page (database not running)
 ```
 
 ## Conventions
@@ -138,13 +146,14 @@ Overpass with `fake-overpass.mjs` after a short delay. The stand-in servers
 misbehave as the real ones did: overpass-api.de always answers 502,
 private.coffee turns the first request away (429), z.overpass-api.de stalls
 once (the hedge to another server must win), and lz4.overpass-api.de answers
-with an anti-bot web page, which the progress must name. It also checks two
+with the real "database not running" error page, which the progress must
+name and quote. It also checks two
 requests run at once and none uses `around:` with a line. Then it plans the default trip, runs the demo drive forward and
 back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
 reload, a newly published version taking over the open page (it rewrites
 `sw.js` for a moment and restores it), that planning fails at once and lists
-each server's problem when every server sends a web page; and on the Payson stretch (where the stand-in has no exits) that the
+each server's problem when every server sends an anti-bot page; and on the Payson stretch (where the stand-in has no exits) that the
 panel shows the next stop and a rest area on the left is not flagged. It
 fails on any console error. Look at the screenshots too.
 

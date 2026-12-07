@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.5';
+const VERSION = '0.1.6';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -218,8 +218,8 @@ async function plan() {
   } catch (e) {
     log.className = 'err';
     // Servers that answered with the wrong thing are not a connection problem.
-    const hint = /sent a web page|sent something other|answered [1-9]/.test(e.message)
-      ? '\nThe map servers are refusing for now: try again in a few minutes, or on another connection (Wi-Fi or cellular).'
+    const hint = /Server problems:/.test(e.message)
+      ? '\nThe map servers are having trouble: try again in a few minutes, or on another connection (Wi-Fi or cellular).'
       : ' Check the connection and try again.';
     log.textContent = (e.name === 'AbortError' ? 'The request timed out.' : e.message) + hint;
   } finally {

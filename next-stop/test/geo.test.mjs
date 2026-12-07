@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { haversine, buildRoute, locate, locateNear, segmentIndex, timeAt, pointAt, simplifyIndices, corridorPieces, M_PER_MI } from '../js/geo.js';
-import { buildTrip, poiFromElement, corridorRequests } from '../js/data.js';
+import { buildTrip, poiFromElement, corridorRequests, pageError } from '../js/data.js';
 import { fakeOverpass } from './fake-overpass.mjs';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/route-abq-phx-la.json', import.meta.url)));
@@ -152,4 +152,21 @@ test('poiFromElement names and flags', () => {
   assert.equal(p.name, "Love's"); assert.equal(p.big, 1); assert.equal(p.h24, 1); assert.equal(p.id, 'w2');
   assert.equal(poiFromElement({ type: 'node', id: 3, lat: 1, lon: 2, tags: { highway: 'services' } }).name, 'Travel plaza');
   assert.equal(poiFromElement({ type: 'node', id: 4, lat: 1, lon: 2, tags: { highway: 'motorway_junction' } }), null);
+});
+
+test('pageError: reads Overpass error pages and sorts down from busy', () => {
+  const down = fs.readFileSync(new URL('./fixtures/osm3s-db-down.html', import.meta.url), 'utf8'); // real, from kumi.systems
+  const e1 = pageError('kumi.systems', down);
+  assert.match(e1.message, /^kumi\.systems is down \(its database is not running\): “runtime error: open64: 2 No such file/);
+  assert.equal(e1.broken, true);
+  const busy = down.replace(/runtime error:[^<]*/, 'runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.');
+  const e2 = pageError('z.overpass-api.de', busy);
+  assert.match(e2.message, /is too busy/);
+  assert.equal(e2.broken, false);
+  const syntax = down.replace(/runtime error:[^<]*/, 'line 3: parse error: Unknown type &quot;nwx&quot;');
+  assert.match(pageError('x', syntax).message, /did not accept the query: “line 3: parse error: Unknown type "nwx"”/);
+  const bot = pageError('y', '<html><head><title>Making sure you&#39;re not a bot!</title></head></html>');
+  assert.match(bot.message, /y sent a web page, not map data: “Making sure you're not a bot!”/);
+  assert.equal(bot.broken, true);
+  assert.match(pageError('y', '').message, /an empty answer/);
 });

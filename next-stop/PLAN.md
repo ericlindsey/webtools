@@ -1,6 +1,6 @@
 # Next Stop: plan
 
-## Status (v0.1.5)
+## Status (v0.1.6)
 
 Works end to end against the real OSRM route and synthetic stops; not yet
 tried against live Overpass data or on a phone in a car.
@@ -21,11 +21,15 @@ tried against live Overpass data or on a phone in a car.
 
 ## Before the trip
 
-- [ ] Plan the trip with v0.1.5 and check there are no missing parts (v0.1.3
+- [ ] Plan the trip with v0.1.6 and check there are no missing parts (v0.1.3
       on the phone got only the first 164 miles: overpass-api.de gave 502s or
       no answer, and the retries gave up too fast; v0.1.4 then showed "The
       string did not match the expected pattern": a server answering with a
-      web page instead of data, which v0.1.5 now names). If it fails or parts
+      web page instead of data, which v0.1.5 named: private.coffee and
+      kumi.systems sent Overpass's own error page because their databases
+      were down (confirmed from here on 7 Dec 2026, even for the smallest
+      query), z answered 502 and lz4 took over 35 s; v0.1.6 says "is down"
+      for those and waits 75 s for slow answers). If it fails or parts
       are missing, note the "Server problems" lines: what each server sent.
       If every server sends a page (an anti-bot check), try the other
       connection (Wi-Fi or cellular); if that is the usual answer from the
@@ -47,6 +51,16 @@ tried against live Overpass data or on a phone in a car.
 - [ ] Tap a stop and check Google Maps opens in navigation.
 
 ## Open questions
+
+- **When public Overpass is down.** In December 2026 two of the three
+  operators were down and overpass-api.de was at capacity (502 even for the
+  smallest query). The app can only wait and retry better. A sturdier option
+  for the planned trip: build the stops along the default route once from an
+  OpenStreetMap extract (e.g. Geofabrik's state files for NM, AZ, CA) and
+  ship them as a static file, used when Overpass fails; it would be a few
+  weeks out of date, which is fine for gas stations and rest areas. Other
+  public servers on the OSM wiki are regional (would answer empty for
+  Arizona, which looks like no stops), so are not added unchecked.
 
 - **Which way to Phoenix?** Decided: through Payson (I-40 to Holbrook, AZ-377,
   AZ-260, AZ-87; 419 mi), which is OSRM's own choice, so the default trip has

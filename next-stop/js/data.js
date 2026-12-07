@@ -96,8 +96,10 @@ export async function fetchRoute(stops) {
 // (a web page: an error page or an anti-bot check) or a refusal like 403 is
 // broken rather than busy, and rests for brokenMs; when every server is
 // resting longer than a request may wait, the request fails at once. Tests
-// shorten these timings.
-export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 35000, restMs: 15000, brokenMs: 600000, giveUpMs: 180000 };
+// shorten these timings. timeoutMs is long because, when the servers are
+// short of capacity, the ones still working queue requests: an answer after
+// 40 s or more is common then, and better than starting again elsewhere.
+export const OVERPASS_TIMING = { hedgeMs: 12000, timeoutMs: 75000, restMs: 15000, brokenMs: 600000, giveUpMs: 180000 };
 export const hostOf = url => new URL(url).hostname.replace(/^overpass\./, ''); // private.coffee, z.overpass-api.de, …
 const BUSY = new Set([408, 425, 429, 500, 502, 503, 504]);
 
@@ -123,11 +125,32 @@ export function serverProblems() {
   return OVERPASS.filter(u => health[u].problem).map(u => health[u].problem);
 }
 
-// What a server sent instead of data: the page title, or the start of the text.
-function describePage(text) {
-  const t = (text.match(/<title[^>]*>([^<]*)/i) || [])[1] || text.replace(/<[^>]*>/g, ' ');
-  const words = t.replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-  return words ? `“${words.slice(0, 70)}${words.length > 70 ? '…' : ''}”` : 'an empty answer';
+const clip = (t, n) => t.length > n ? t.slice(0, n - 1) + '…' : t;
+const unhtml = t => t.replace(/<[^>]*>/g, ' ').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+
+// The error for an answer that is not JSON. Overpass itself reports some
+// errors as an HTML page titled "OSM3S Response" even for [out:json], with
+// the reason in an "Error: …" line: "open64: 2 No such file or directory
+// …/osm3s_osm_base" means the server's database is not running (seen on
+// private.coffee and kumi.systems in December 2026, even for the smallest
+// query); "too busy", "timeout" and "rate_limited" are only busy. Anything
+// else (an anti-bot page, a proxy's page) is quoted by its title.
+export function pageError(host, text) {
+  const osm = /<title>\s*OSM3S Response/i.test(text);
+  const line = osm && unhtml((text.match(/Error<\/strong>:([^]*?)<\/p>/i) || [])[1] || '');
+  if (line) {
+    const why = `“${clip(line, 90)}”`;
+    if (/too busy|time ?out|timed out|rate_limited|out of memory/i.test(line))
+      return Object.assign(new Error(`${host} is too busy: ${why}`), { broken: false });
+    if (/open64|No such file|osm3s_osm_base|Unix_Socket/i.test(line))
+      return Object.assign(new Error(`${host} is down (its database is not running): ${why}`), { broken: true });
+    if (/static error|parse error/i.test(line))
+      return Object.assign(new Error(`${host} did not accept the query: ${why}`), { broken: true });
+    return Object.assign(new Error(`${host} reported an error: ${why}`), { broken: true });
+  }
+  const t = unhtml((text.match(/<title[^>]*>([^<]*)/i) || [])[1] || '') || unhtml(text);
+  return Object.assign(new Error(`${host} sent a web page, not map data: ${t ? `“${clip(t, 70)}”` : 'an empty answer'}`), { broken: true });
 }
 function ranked() {
   return OVERPASS.slice().sort((a, b) => health[b].score - health[a].score || OVERPASS.indexOf(a) - OVERPASS.indexOf(b));
@@ -176,7 +199,7 @@ export function overpass(query, onStatus = () => {}) {
         const text = await r.text();
         let j;
         try { j = JSON.parse(text); } catch {
-          throw Object.assign(new Error(`${a.host} sent a web page, not map data: ${describePage(text)}`), { broken: true });
+          throw pageError(a.host, text);
         }
         if (!j || !Array.isArray(j.elements)) throw Object.assign(new Error(`${a.host} sent something other than map data`), { broken: true });
         if (j.remark && /error|timed out|out of memory/i.test(j.remark)) throw new Error(`${a.host}: ${j.remark}`);
