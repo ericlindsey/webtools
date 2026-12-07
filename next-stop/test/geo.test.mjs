@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { haversine, buildRoute, locate, locateNear, segmentIndex, timeAt, pointAt, simplifyIndices, corridorPieces, M_PER_MI } from '../js/geo.js';
-import { buildTrip, poiFromElement, corridorRequests, pageError } from '../js/data.js';
+import { buildTrip, poiFromElement, corridorRequests, pageError, prepBundle, bundleCovers, bundleElements, routeRequests } from '../js/data.js';
 import { fakeOverpass } from './fake-overpass.mjs';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/route-abq-phx-la.json', import.meta.url)));
@@ -169,4 +169,21 @@ test('pageError: reads Overpass error pages and sorts down from busy', () => {
   assert.match(bot.message, /y sent a web page, not map data: “Making sure you're not a bot!”/);
   assert.equal(bot.broken, true);
   assert.match(pageError('y', '').message, /an empty answer/);
+});
+
+test('bundled stops: cover the default trip, give real counts, and refuse a route off their roads', () => {
+  const b = prepBundle(JSON.parse(fs.readFileSync(new URL('../data/stops.json', import.meta.url))));
+  const reqs = routeRequests(route, coords);
+  assert.ok(reqs.every(r => bundleCovers(b, route, r.range)), 'every part of the default trip is covered');
+  const els = new Map();
+  for (const r of reqs) for (const el of bundleElements(b, r.boxes)) els.set(el.type + el.id, el);
+  const trip = buildTrip([], route, [...els.values()]);
+  const c = trip.counts;
+  assert.ok(c.fuel > 150 && c.rest > 15 && trip.exits.length > 150 && c.food > 100, JSON.stringify(c) + ` ${trip.exits.length} exits`);
+  const near = (lat, lon) => trip.pois.filter(p => p.cat === 'fuel' && Math.abs(p.lat - lat) < 0.05 && Math.abs(p.lon - lon) < 0.06);
+  for (const [town, lat, lon] of [['Holbrook', 34.90, -110.16], ['Heber', 34.43, -110.59], ['Payson', 34.23, -111.33]])
+    assert.ok(near(lat, lon).length >= 2, `gas stations in ${town}`);
+  // 3 km north of every road: not covered, so it would be downloaded.
+  const moved = buildRoute(coords.map(([lon, lat]) => [lon, lat + 0.03]), osrm.legs[0].annotation.duration);
+  assert.ok(routeRequests(moved, moved.lat.map((lat, i) => [moved.lon[i], lat])).every(r => !bundleCovers(b, moved, r.range)));
 });

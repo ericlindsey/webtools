@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.6';
+const VERSION = '0.1.7';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -164,7 +164,12 @@ function renderTripCard() {
 }
 
 function downloadSummary(dl) {
-  return `Downloaded in ${dl.seconds} s (${dl.requests} parts, from ${Object.entries(dl.servers).map(([k, v]) => `${k} ×${v}`).join(', ') || 'no server'}).`;
+  const servers = Object.entries(dl.servers).map(([k, v]) => `${k} ×${v}`).join(', ');
+  const b = dl.bundled;
+  if (!b) return `Downloaded in ${dl.seconds} s (${dl.requests} parts, from ${servers || 'no server'}).`;
+  const when = b.osmDate ? ` (OpenStreetMap of ${new Date(b.osmDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })})` : '';
+  if (b.parts >= dl.requests) return `Stops for the whole route came with the app${when}: nothing to download.`;
+  return `${b.parts} of ${dl.requests} parts came with the app${when}; the other ${dl.requests - b.parts} downloaded in ${dl.seconds} s${servers ? ` from ${servers}` : ''}.`;
 }
 
 async function retryMissing() {

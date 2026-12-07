@@ -61,6 +61,20 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    The planning screen shows parts done, seconds, and which server each part
    is waiting on, and when done how long it took and which servers answered
    (`trip.download`), so a slow download can be diagnosed from the phone.
+   **Stops that come with the app.** `data/stops.json` (about 530 KB, 90 KB
+   as served) holds every stop the app would keep along the roads of the
+   planned trip: the default route, Phoenix → San Diego, Phoenix → Palm
+   Springs and the Flagstaff/I-17 alternative (`lines`). It is built from an
+   OpenStreetMap extract by `tools/build-stops.py` (needs `osmium-tool`; see
+   its docstring), with each kind taken out to its keep distance plus
+   `maxOff` (1000 m). Before downloading, `fetchParts` asks `bundleCovers`
+   for each request whether its stretch of the route stays within `maxOff`
+   of a bundled road; those parts take their stops from the file
+   (`bundleElements`, by the request's boxes) and only the rest go to
+   Overpass. So the default trip plans with no Overpass call at all, and a
+   trip to an address off those roads downloads only the parts that leave
+   them. The finish message says which ("Stops for the whole route came with
+   the app (OpenStreetMap of …)"). Rebuild it before a trip so it is recent.
    The boxes over-fetch; `buildTrip` keeps stops within 1600 m (gas, food) or
    600 m (rest areas) of the precise route, and exits within 60 m.
 2. **Build the trip** (`buildTrip` in `data.js`). Every stop and exit is
@@ -105,6 +119,9 @@ icon.svg, icon-*.png   icon (PNGs rendered from the SVG with Playwright)
 test/geo.test.mjs      unit tests on the real route fixture
 test/check.mjs         browser check with the network stood in
 test/fake-overpass.mjs synthetic stops along the route, answered by box like Overpass
+data/stops.json        stops along the planned trip's roads, from OpenStreetMap (built, not hand-edited)
+tools/build-stops.py   builds data/stops.json from an OSM extract (osmium-tool)
+tools/routes/          OSRM routes of the other roads it covers
 test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simplified to 4 m),
                        and a real Overpass error page (database not running)
 ```
@@ -112,7 +129,8 @@ test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simp
 ## Conventions
 
 - Static and build-free: serve the folder and open `index.html`. No
-  dependencies at all (no vendored libraries either).
+  dependencies at all (no vendored libraries either). `data/stops.json` is
+  built by a script, but it is committed, so using the app needs no build.
 - Network services are free and keyless: OSRM demo server, Overpass
   (`private.coffee`, `z.overpass-api.de`, `lz4.overpass-api.de`,
   `kumi.systems`, `overpass-api.de`, reordered by health; z and lz4 are the two
@@ -153,7 +171,11 @@ back, checks the list order, filters, the Google Maps link and the new tab it
 opens, emulated GPS on and off the route, "stops near me", and an offline
 reload, a newly published version taking over the open page (it rewrites
 `sw.js` for a moment and restores it), that planning fails at once and lists
-each server's problem when every server sends an anti-bot page; and on the Payson stretch (where the stand-in has no exits) that the
+each server's problem when every server sends an anti-bot page. Until its
+last step it serves an empty stand-in for `data/stops.json`, so the parts are
+downloaded; the last step plans with the real file while every server is
+down, checks no Overpass call is made and the counts are real, and takes a
+demo-drive screenshot near Holbrook with the real stops. And on the Payson stretch (where the stand-in has no exits) that the
 panel shows the next stop and a rest area on the left is not flagged. It
 fails on any console error. Look at the screenshots too.
 

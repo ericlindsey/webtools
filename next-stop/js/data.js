@@ -1,6 +1,8 @@
 // Fetching the route and the stops along it, and turning them into the saved
 // trip. Network: OSRM (route), Overpass (OpenStreetMap stops), Nominatim
-// (place search). All are free public services with no API key.
+// (place search). All are free public services with no API key. Stops along
+// the planned trip's roads also come with the app (data/stops.json, built by
+// tools/build-stops.py), for when Overpass is down.
 
 import { buildRoute, simplifyIndices, corridorPieces, padBox, segmentIndex, locateNear, locate, haversine } from './geo.js';
 
@@ -257,6 +259,7 @@ export function corridorRequests(coords) {
       );
     }
     out.push({
+      boxes: group.map(({ box }) => padBox(box, PAD.fuel)), // the widest of the boxes asked for
       query: `[out:json][timeout:25][maxsize:67108864];\n(\n${lines.join('\n')}\n);\nout center tags qt;`,
       a: group[0].a, b: group[group.length - 1].b,
     });
@@ -339,9 +342,93 @@ async function downloadWithRetry(requests, onProgress) {
   return { elements, failed, servers, errors, seconds };
 }
 
+// ---- Stops that come with the app ----
+// data/stops.json: the stops near the planned trip's roads (`lines`), built
+// from an OpenStreetMap extract by tools/build-stops.py, so that planning
+// works when every Overpass server is down. It holds every stop the app would
+// keep for a route up to `maxOff` metres from one of those roads. A part of a
+// route that stays that close takes its stops from here; the rest downloads.
+const BUNDLE_URL = new URL('../data/stops.json', import.meta.url);
+const BUNDLE_CELL = 0.02;   // degrees; wider than maxOff, so a 3×3 look finds the nearest point
+const BUNDLE_STEP_M = 200;  // roads are densified to a point every 200 m
+let bundleCache = null;
+
+export async function loadBundle() {
+  if (bundleCache) return bundleCache;
+  try {
+    const r = await fetchTimeout(BUNDLE_URL, {}, 20000);
+    if (!r.ok) return null;
+    return (bundleCache = prepBundle(await r.json()));
+  } catch { return null; } // tried again next time
+}
+
+export function prepBundle(data) {
+  const grid = new Map();
+  const add = (lat, lon) => {
+    const k = Math.floor(lat / BUNDLE_CELL) * 100000 + Math.floor(lon / BUNDLE_CELL);
+    (grid.get(k) || grid.set(k, []).get(k)).push(lat, lon);
+  };
+  for (const line of data.lines || []) {
+    for (let i = 1; i < line.length; i++) {
+      const [lon1, lat1] = line[i - 1], [lon2, lat2] = line[i];
+      const n = Math.max(1, Math.ceil(haversine(lat1, lon1, lat2, lon2) / BUNDLE_STEP_M));
+      for (let k = 0; k < n; k++) add(lat1 + (lat2 - lat1) * k / n, lon1 + (lon2 - lon1) * k / n);
+    }
+    if (line.length) add(line.at(-1)[1], line.at(-1)[0]);
+  }
+  return { ...data, grid };
+}
+
+// Distance in metres from a point to the nearest bundled road (Infinity if over a cell away).
+function bundleDistance(b, lat, lon) {
+  const y = Math.floor(lat / BUNDLE_CELL), x = Math.floor(lon / BUNDLE_CELL);
+  let best = Infinity;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const pts = b.grid.get((y + dy) * 100000 + x + dx);
+    if (pts) for (let i = 0; i < pts.length; i += 2) best = Math.min(best, haversine(lat, lon, pts[i], pts[i + 1]));
+  }
+  return best;
+}
+
+// Does the bundle hold every stop for the stretch [s0, s1] of the route?
+export function bundleCovers(b, route, [s0, s1]) {
+  const lo = Math.min(s0, s1), hi = Math.max(s0, s1);
+  const limit = b.maxOff - 100; // points are checked about every 150 m
+  let lastS = -Infinity;
+  for (let i = 0; i < route.s.length; i++) {
+    const s = route.s[i];
+    if (s < lo) continue;
+    if (s > hi) break;
+    if (s - lastS < 150 && route.s[i + 1] <= hi) continue;
+    lastS = s;
+    if (bundleDistance(b, route.lat[i], route.lon[i]) > limit) return false;
+  }
+  return true;
+}
+
+export function bundleElements(b, boxes) {
+  return b.elements.filter(el => boxes.some(([s, w, n, e]) => el.lat >= s && el.lat <= n && el.lon >= w && el.lon <= e));
+}
+
+// The stops for some requests: from the bundle where it covers the route,
+// downloaded for the rest.
+async function fetchParts(route, requests, onProgress) {
+  const b = await loadBundle();
+  const local = b ? requests.filter(r => bundleCovers(b, route, r.range)) : [];
+  const remote = requests.filter(r => !local.includes(r));
+  const res = remote.length ? await downloadWithRetry(remote, onProgress)
+    : { elements: new Map(), failed: [], servers: {}, errors: [], seconds: 0 };
+  for (const r of local) for (const el of bundleElements(b, r.boxes)) {
+    const k = el.type + el.id;
+    if (!res.elements.has(k)) res.elements.set(k, el);
+  }
+  res.bundled = local.length ? { parts: local.length, osmDate: b.osmDate } : null;
+  return res;
+}
+
 // The corridor requests for a route, numbered, each with the stretch of the
 // route it covers (metres along it).
-function routeRequests(route, coords) {
+export function routeRequests(route, coords) {
   return corridorRequests(coords).map((r, k) => ({
     ...r, n: k + 1,
     range: [Math.round(locate(route, r.a[1], r.a[0]).s), Math.round(locate(route, r.b[1], r.b[0]).s)],
@@ -356,6 +443,7 @@ function downloadInfo(res, requests, previous) {
     requests: requests + (previous ? previous.requests : 0),
     servers,
     lastError: res.failed.length ? (serverProblems().join('; ') || res.errors.at(-1) || null) : null,
+    bundled: res.bundled || (previous && previous.bundled) || null,
   };
 }
 
@@ -376,7 +464,7 @@ export async function planTrip(stops, onProgress = () => {}) {
   }
 
   const requests = routeRequests(route, coords);
-  const res = await downloadWithRetry(requests, onProgress);
+  const res = await fetchParts(route, requests, onProgress);
   if (res.failed.length === requests.length) {
     const problems = serverProblems();
     throw new Error('Could not download the stops from OpenStreetMap. ' +
@@ -395,7 +483,7 @@ export async function retryGaps(trip, onProgress = () => {}) {
   const coords = R.lat.map((lat, i) => [R.lon[i], lat]);
   const requests = routeRequests(R, coords)
     .filter(r => trip.gaps.some(([g0, g1]) => r.range[0] < g1 && r.range[1] > g0));
-  const res = await downloadWithRetry(requests, onProgress);
+  const res = await fetchParts(R, requests, onProgress);
   onProgress('Sorting stops along the route…');
   const elements = new Map(trip.raw.map(el => [el.type + el.id, el]));
   for (const [k, el] of res.elements) elements.set(k, el);
