@@ -52,7 +52,8 @@ function layout(route) {
     node(2, offset(lat, lon, brg - 90, 25), { highway: 'motorway_junction', ref, name: `Fake Rd ${ref}` });
     const gasless = (Math.floor(id / 7) % 9) === 0; // a few stretches with no gas
     if (!gasless) {
-      node(3, offset(lat, lon, brg + 90, 350), { amenity: 'fuel', brand: BRANDS[k % BRANDS.length], name: BRANDS[k % BRANDS.length], opening_hours: k % 2 ? '24/7' : 'Mo-Su 06:00-22:00' });
+      node(3, offset(lat, lon, brg + 90, 350), { amenity: 'fuel', brand: BRANDS[k % BRANDS.length], name: BRANDS[k % BRANDS.length], opening_hours: k % 2 ? '24/7' : 'Mo-Su 06:00-22:00',
+        'addr:housenumber': String(100 + k), 'addr:street': `Fake Rd ${ref}`, 'addr:city': 'Faketown', 'addr:state': 'AZ' });
       if (k % 2) node(4, offset(lat, lon, brg - 90, 500), { amenity: 'fuel', name: 'Corner Fuel' });
     }
     if (k % 3 === 0) node(5, offset(lat, lon, brg + 90, 420), { amenity: 'fast_food', brand: 'Burger Place', name: 'Burger Place' });

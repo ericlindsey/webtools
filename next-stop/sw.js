@@ -3,7 +3,7 @@
 // file is fetched fresh (revalidated past the browser's HTTP cache, which
 // GitHub Pages lets keep files for 10 minutes) and the saved copy is used only
 // when there is no answer within 4 s or no signal at all.
-const CACHE = 'next-stop-0.1.7';
+const CACHE = 'next-stop-0.1.8';
 const SHELL = [
   './', 'index.html', 'style.css', 'js/app.js', 'js/geo.js', 'js/data.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',

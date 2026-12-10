@@ -32,7 +32,12 @@ MAX_OFF = 1000
 RADIUS = {'fuel': 1600 + MAX_OFF, 'food': 1600 + MAX_OFF, 'rest': 600 + MAX_OFF + 100, 'exit': 60 + MAX_OFF + 40}
 # The same tags as the app's Overpass query (corridorRequests) and slim().
 KEEP_TAGS = ['amenity', 'highway', 'name', 'brand', 'ref', 'exit_to', 'toilets', 'changing_table',
-             'toilets:changing_table', 'changing_table:location']
+             'toilets:changing_table', 'changing_table:location',
+             'addr:housenumber', 'addr:street', 'addr:city', 'addr:state']
+# For stops with no city in their address, the nearest town (for the Google
+# Maps link: "Chevron, Holbrook, AZ" opens the place; a name alone gives a list).
+TOWN_KM = {'city': 12, 'town': 12, 'village': 8, 'hamlet': 4}
+STATES = {'arizona': 'AZ', 'new mexico': 'NM', 'california': 'CA', 'nevada': 'NV', 'utah': 'UT', 'colorado': 'CO', 'texas': 'TX'}
 LINE_TOL_M = 50      # corridor lines are stored simplified to this
 STEP_M = 200         # corridor densified to a point every STEP_M for the distance test
 CELL = 0.05          # degrees, grid for the distance test
@@ -102,6 +107,50 @@ def center(geom):
     walk(geom['coordinates'])
     return (min(ys) + max(ys)) / 2, (min(xs) + max(xs)) / 2
 
+def state_code(v):
+    v = (v or '').strip()
+    return v.upper() if len(v) == 2 else STATES.get(v.lower(), '')
+
+def add_towns(elements, towns):
+    """Give each stop with no addr:city the nearest town as `town`, and each
+    with no addr:state the state of the nearest stop that has one (towns
+    carry no state in OSM here)."""
+    def cells(items, size):
+        g = {}
+        for it in items:
+            g.setdefault((math.floor(it[0] / size), math.floor(it[1] / size)), []).append(it)
+        return g
+    def nearest(g, size, lat, lon, ok):
+        y, x = math.floor(lat / size), math.floor(lon / size)
+        best = (1e18, None)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for it in g.get((y + dy, x + dx), ()):
+                    d = dist(lat, lon, it[0], it[1])
+                    if d < best[0] and ok(it, d):
+                        best = (d, it)
+        return best[1]
+    tg = cells(towns, 0.15)
+    stated = [(e['lat'], e['lon'], state_code(e['tags'].get('addr:state'))) for e in elements]
+    sg = cells([s for s in stated if s[2]], 0.25)
+    for e in elements:
+        if classify(e['tags']) == 'exit':
+            continue
+        t = e['tags']
+        if not t.get('addr:city'):
+            # A city or town Google will know before a nearer hamlet or subdivision.
+            for kinds in (('city', 'town'), ('village',), ('hamlet',)):
+                town = nearest(tg, 0.15, e['lat'], e['lon'], lambda it, d: it[4] in kinds and d <= it[3])
+                if town:
+                    e['town'] = town[2]
+                    break
+        if not state_code(t.get('addr:state')):
+            s = nearest(sg, 0.25, e['lat'], e['lon'], lambda it, d: d <= 25000)
+            if s:
+                e['state'] = s[2]
+        elif len(t['addr:state']) != 2:
+            t['addr:state'] = state_code(t['addr:state'])
+
 def main(pbf):
     lines = load_lines()
     grid = {}
@@ -117,17 +166,21 @@ def main(pbf):
         subprocess.run(['osmium', 'extract', '-b', bbox, '-s', 'smart', pbf, '-o', cut, '--overwrite'], check=True)
         subprocess.run(['osmium', 'tags-filter', cut, 'nwr/amenity=fuel', 'nwr/amenity=fast_food',
                         'nwr/highway=rest_area', 'nwr/highway=services', 'n/highway=motorway_junction',
+                        'n/place=city,town,village,hamlet',
                         '-o', flt, '--overwrite'], check=True)
         subprocess.run(['osmium', 'export', flt, '-f', 'geojsonseq', '-a', 'type,id', '-o', seq, '--overwrite'], check=True)
         stamp = subprocess.run(['osmium', 'fileinfo', '-g', 'header.option.osmosis_replication_timestamp', pbf],
                                capture_output=True, text=True).stdout.strip()
-        elements, seen = [], set()
+        elements, seen, towns = [], set(), []
         with open(seq) as fh:
             for raw in fh:
                 f = json.loads(raw.lstrip('\x1e'))
                 props = f['properties']
                 cat = classify(props)
                 if not cat:
+                    if props.get('place') in TOWN_KM and props.get('name') and f['geometry']['type'] == 'Point':
+                        lon, lat = f['geometry']['coordinates']
+                        towns.append((lat, lon, props['name'], TOWN_KM[props['place']] * 1000, props['place']))
                     continue
                 typ = {'n': 'node', 'w': 'way', 'r': 'relation'}[props['@type'][0]]
                 key = typ + str(props['@id'])
@@ -146,6 +199,7 @@ def main(pbf):
                     tags['opening_hours'] = '24/7'
                 elements.append({'type': typ, 'id': props['@id'], 'lat': round(lat, 6), 'lon': round(lon, 6), 'tags': tags})
 
+    add_towns(elements, towns)
     elements.sort(key=lambda e: (e['type'], e['id']))
     counts = {}
     for e in elements:

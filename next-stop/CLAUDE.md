@@ -2,7 +2,8 @@
 
 A phone web app for road trips: the next exit, and the gas stations, rest
 areas and fast food ahead on a planned route, by road distance from the
-phone's GPS. Tapping a stop opens Google Maps navigation to it. Built for a
+phone's GPS. Tapping a stop opens its page in Google Maps (Directions is one
+tap from there). Built for a
 trip from Albuquerque to Phoenix and on to Southern California with a baby, so
 "where can we stop in the next 20 minutes?" is always one glance away.
 
@@ -61,13 +62,16 @@ trip from Albuquerque to Phoenix and on to Southern California with a baby, so
    The planning screen shows parts done, seconds, and which server each part
    is waiting on, and when done how long it took and which servers answered
    (`trip.download`), so a slow download can be diagnosed from the phone.
-   **Stops that come with the app.** `data/stops.json` (about 530 KB, 90 KB
+   **Stops that come with the app.** `data/stops.json` (about 750 KB, 120 KB
    as served) holds every stop the app would keep along the roads of the
    planned trip: the default route, Phoenix → San Diego, Phoenix → Palm
    Springs and the Flagstaff/I-17 alternative (`lines`). It is built from an
    OpenStreetMap extract by `tools/build-stops.py` (needs `osmium-tool`; see
    its docstring), with each kind taken out to its keep distance plus
-   `maxOff` (1000 m). Before downloading, `fetchParts` asks `bundleCovers`
+   `maxOff` (1000 m). Stops whose address has no city get the nearest town
+   (`town`: a city or town within 12 km before a village within 8 km or a
+   hamlet within 4 km) and, if they have no state, that of the nearest stop
+   with one (`state`), for the Google Maps link. Before downloading, `fetchParts` asks `bundleCovers`
    for each request whether its stretch of the route stays within `maxOff`
    of a bundled road; those parts take their stops from the file
    (`bundleElements`, by the request's boxes) and only the rest go to
@@ -139,6 +143,12 @@ test/fixtures/         a real OSRM route ABQ → Payson → Phoenix → LA (simp
   Nominatim (at most one search a second: `plan()` waits between look-ups).
   Credit OpenStreetMap on the planning screen.
 - Units are US: miles, mph, feet for GPS accuracy.
+- A stop links to its Google Maps page (`mapsUrl`): Google's search link with
+  `query=NAME, ADDRESS` opens that place (a bare chain name gives a list), so
+  `poiFromElement` builds `addr` from the `addr:*` tags, or the bundled
+  `town`/`state`. A stop with a generic name ("Gas station") or no address
+  gets a pin at its position instead (`query=LAT,LON`). Trips saved before
+  v0.1.8 have no addresses: plan again.
 - The driving list is updated in place (`renderGroups` keys groups by exit or
   stop and only touches text that changed), never rebuilt on every fix, so a
   tap is not lost to a re-render while the car moves. Keep it that way.
@@ -167,15 +177,16 @@ once (the hedge to another server must win), and lz4.overpass-api.de answers
 with the real "database not running" error page, which the progress must
 name and quote. It also checks two
 requests run at once and none uses `around:` with a line. Then it plans the default trip, runs the demo drive forward and
-back, checks the list order, filters, the Google Maps link and the new tab it
-opens, emulated GPS on and off the route, "stops near me", and an offline
+back, checks the list order, filters, the Google Maps links (name and
+address, or a pin; both kinds seen) and the new tab one opens, emulated GPS on and off the route, "stops near me", and an offline
 reload, a newly published version taking over the open page (it rewrites
 `sw.js` for a moment and restores it), that planning fails at once and lists
 each server's problem when every server sends an anti-bot page. Until its
 last step it serves an empty stand-in for `data/stops.json`, so the parts are
 downloaded; the last step plans with the real file while every server is
 down, checks no Overpass call is made and the counts are real, and takes a
-demo-drive screenshot near Holbrook with the real stops. And on the Payson stretch (where the stand-in has no exits) that the
+demo-drive screenshot near Holbrook with the real stops, whose links must
+read "…, Holbrook, AZ". And on the Payson stretch (where the stand-in has no exits) that the
 panel shows the next stop and a rest area on the left is not flagged. It
 fails on any console error. Look at the screenshots too.
 

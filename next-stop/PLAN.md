@@ -1,6 +1,6 @@
 # Next Stop: plan
 
-## Status (v0.1.7)
+## Status (v0.1.8)
 
 Works end to end against the real OSRM route and synthetic stops; not yet
 tried against live Overpass data or on a phone in a car.
@@ -11,7 +11,7 @@ tried against live Overpass data or on a phone in a car.
 - Driving: next exit and the one after; chips for the next gas, rest area and
   food (gas warns of a gap over 40 mi after the next station); a strip of the
   next 50 miles; the list of upcoming exits and rest areas with their stops,
-  distance and minutes, tap to navigate in Google Maps; Gas / Rest / Food
+  distance and minutes, tap to open the place in Google Maps; Gas / Rest / Food
   filters; direction worked out from movement, with a manual override.
 - Off route: banner and nearest saved stops by straight line. "Stops near me"
   queries Overpass live round the current position (also on the planning
@@ -47,7 +47,10 @@ tried against live Overpass data or on a phone in a car.
       stretches you know (I-40 west of Albuquerque, Payson, AZ-87 into Phoenix).
       Check the stations in Holbrook, Heber and Payson appear.
 - [ ] Add it to the home screen; turn off signal and reopen it.
-- [ ] Tap a stop and check Google Maps opens in navigation.
+- [ ] Tap a few stops (v0.1.8, after planning again) and check Google Maps
+      opens the right business page, not a list; stops with no name or
+      address open a pin. If chain stops open lists, the address is not
+      enough and the link could add the place's coordinates some other way.
 
 ## Open questions
 

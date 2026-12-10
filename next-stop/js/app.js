@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import * as data from './data.js';
 
-const VERSION = '0.1.7';
+const VERSION = '0.1.8';
 const MI = geo.M_PER_MI;
 const $ = id => document.getElementById(id);
 
@@ -599,10 +599,10 @@ function stopRow(a, straight) {
   else if (p.cat === 'rest') sub = a.other ? 'Across the road from you' : 'Beside the road';
   else sub = p.d < 150 ? 'On the route' : `${fmtMi(p.d)} off the route`;
   if (p.brand && !straight) sub += ` · ${p.brand}`;
-  return `<a class="stop${a.other ? ' dim' : ''}" href="${data.mapsUrl(p.lat, p.lon)}" target="_blank" rel="noopener">
+  return `<a class="stop${a.other ? ' dim' : ''}" href="${data.mapsUrl(p)}" target="_blank" rel="noopener">
     <span class="ic">${ICON[p.cat]}</span>
     <span class="nm"><b>${esc(p.name)}</b>${badges.join('')}<div class="sub">${esc(sub)}</div></span>
-    <span class="go">Go ›</span></a>`;
+    <span class="go">Map ›</span></a>`;
 }
 
 function renderFilters() {
@@ -650,7 +650,7 @@ async function aroundSearch(box, btn) {
     box.innerHTML = '<div class="muted small">Straight-line distance; arrows are relative to your heading when known, else to north.</div>' +
       rows.map(n => {
         const rel = h == null || Number.isNaN(h) ? n.b : n.b - h;
-        return stopRow({ p: n.p, e: null }, true).replace('<span class="go">Go ›</span>',
+        return stopRow({ p: n.p, e: null }, true).replace('<span class="go">Map ›</span>',
           `<span class="go">${compass(rel)} ${fmtMi(n.d)}</span>`);
       }).join('');
   } catch (e) {
