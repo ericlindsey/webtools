@@ -9,6 +9,7 @@ folder and is fully self-contained.
 /                 repo root: README, LICENSE, this file
 /index.html       landing page for GitHub Pages, linking each tool
 /next-stop/       road-trip app: next exit, gas and rest stops ahead on the route (see its CLAUDE.md and PLAN.md)
+/sound-meter/     decibels from the microphone and a scrolling spectrogram (see its CLAUDE.md and PLAN.md)
 ```
 
 ## Conventions for every tool

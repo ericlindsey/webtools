@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#11161c"/>
+  <!-- spectrogram-like bars in heat colours -->
+  <g>
+    <rect x="72"  y="300" width="40" height="140" rx="10" fill="#6a1a7a"/>
+    <rect x="128" y="230" width="40" height="210" rx="10" fill="#c7364a"/>
+    <rect x="184" y="150" width="40" height="290" rx="10" fill="#f4801e"/>
+    <rect x="240" y="90"  width="40" height="350" rx="10" fill="#fbd34a"/>
+    <rect x="296" y="170" width="40" height="270" rx="10" fill="#f4801e"/>
+    <rect x="352" y="250" width="40" height="190" rx="10" fill="#c7364a"/>
+    <rect x="408" y="320" width="40" height="120" rx="10" fill="#6a1a7a"/>
+  </g>
+  <text x="256" y="76" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="56" fill="#eef2f5">dB</text>
+</svg>
