@@ -39,12 +39,14 @@ left as a heat map. Nothing is recorded or sent anywhere.
   sine is 0 dBFS (AES17). Spectrum bins are scaled so a full-scale sine on a
   bin reads 0 dB.
 - Displayed dB = dBFS + `settings.offset`. The default offset is
-  `DEFAULT_OFFSET` (100), a rough guess, and the note under the number says
-  "not calibrated" until the owner calibrates. **Match** sets the offset so the
+  `DEFAULT_OFFSET` (120, from an iPhone 17 against NIOSH SLM; see PLAN.md),
+  and the note under the number says "not calibrated" until the owner
+  calibrates. An uncalibrated phone always uses the current default, even if
+  an older one is saved in its settings. **Match** sets the offset so the
   current reading (the selected weighting and time weighting) equals what a
   reference meter shows; − / + nudge it by 0.5 dB.
 - OVERLOAD shows for 1.5 s after a sample reaches 0.98 of full scale.
-- The bar is 30–120 dB, green below 70, amber to 85, red above (85 dB(A) is
+- The bar is 20–120 dB, green below 70, amber to 85, red above (85 dB(A) is
   the usual hearing-protection threshold).
 - Spectrogram colours: `floor`/`ceil` are stored in dBFS and shown with the
   offset added. Until the owner sets them, they are fitted to the sound 3 s
@@ -91,7 +93,7 @@ globals stood in) on sines: −20 dBFS reads −20 in every weighting, A takes
 `check.mjs` serves the folder on port 8766 and starts Chromium with
 `--use-file-for-fake-audio-capture`, writing the WAVs it needs into
 `test/out/`. With a 1 kHz sine at −20 dBFS: the readout, Leq, Min and Max are
-80.0 dB with the default offset in A and Z; the peak frequency is 1.00 kHz;
+100.0 dB with the default offset in A and Z; the peak frequency is 1.00 kHz;
 the Microphone section reports processing off; matching a reference of 74
 gives an offset of 94 and a reading of 74.0, kept after a reload; Pause stops
 the readings; the spectrogram settings redraw; the page loads offline. A

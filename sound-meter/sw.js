@@ -2,7 +2,7 @@
 // soon as it is published: each file is fetched fresh (revalidated past the
 // browser's HTTP cache, which GitHub Pages lets keep files for 10 minutes) and
 // the saved copy is used only when there is no answer within 3 s or no signal.
-const CACHE = 'sound-meter-0.1.0';
+const CACHE = 'sound-meter-0.1.1';
 const SHELL = [
   './', 'index.html', 'style.css', 'js/app.js', 'js/weighting.js', 'js/spectrogram.js', 'js/meter-worklet.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',

@@ -4,8 +4,8 @@
 //
 //   node test/check.mjs            (from the sound-meter folder)
 //
-// 1. A 1 kHz sine at -20 dBFS: the reading must be -20 dBFS (80.0 dB with the
-//    default offset of 100) in A, C and Z, Fast and Slow; the peak frequency
+// 1. A 1 kHz sine at -20 dBFS: the reading must be -20 dBFS (100.0 dB with the
+//    default offset of 120) in A, C and Z, Fast and Slow; the peak frequency
 //    1.00 kHz; Leq the same. Calibrating against "74" must make it read 74.0,
 //    and the offset must survive a reload. Pause stops the readings. Then the
 //    settings, offline reload, and a refused microphone.
@@ -109,14 +109,14 @@ try {
     check(s.running && !(await page.locator('#cover').isVisible()), 'measuring after Start');
     console.log(`     sample rate ${s.sr}; fast A/C/Z ${s.fast.map(v => v.toFixed(2))}; slow ${s.slow.map(v => v.toFixed(2))}`);
     check(s.fast.every(v => near(v, -20, 0.3)) && s.slow.every(v => near(v, -20, 0.3)), '1 kHz at -20 dBFS reads -20 dBFS in A, C, Z, fast and slow');
-    check(near(parseFloat(s.level), 80, 0.3) && s.unit === 'dB(A)', `big number is 80.0 dB(A) with the default offset (${s.level} ${s.unit})`);
-    check(near(parseFloat(s.leq), 80, 0.3) && near(parseFloat(s.max), 80, 0.5) && near(parseFloat(s.min), 80, 0.5), `Leq ${s.leq}, Min ${s.min}, Max ${s.max}`);
+    check(near(parseFloat(s.level), 100, 0.3) && s.unit === 'dB(A)', `big number is 100.0 dB(A) with the default offset (${s.level} ${s.unit})`);
+    check(near(parseFloat(s.leq), 100, 0.3) && near(parseFloat(s.max), 100, 0.5) && near(parseFloat(s.min), 100, 0.5), `Leq ${s.leq}, Min ${s.min}, Max ${s.max}`);
     check(s.peak === 'Peak 1.00 kHz', `peak frequency: ${s.peak}`);
     check(/not calibrated/.test(s.cal) && /-20\.0 dBFS/.test(s.cal.replace('−', '-')), `note under the number: ${s.cal}`);
     await tap(page, '#segWeight button[data-v="Z"]');
     await page.waitForTimeout(400);
     s = await S(page);
-    check(s.unit === 'dB(Z)' && near(parseFloat(s.level), 80, 0.3), `Z weighting: ${s.level} ${s.unit}`);
+    check(s.unit === 'dB(Z)' && near(parseFloat(s.level), 100, 0.3), `Z weighting: ${s.level} ${s.unit}`);
     await tap(page, '#segTime button[data-v="slow"]');
     await tap(page, '#segWeight button[data-v="A"]');
     await page.screenshot({ path: path.join(out, 'tone.png') });
@@ -184,8 +184,12 @@ try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.addInitScript(() => {
       navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
+      // Settings saved by v0.1.0 on a phone that was never calibrated.
+      localStorage.setItem('sound-meter-settings', JSON.stringify({ offset: 100, calibrated: null, weighting: 'C' }));
     });
     await page.goto(BASE);
+    const kept = await page.evaluate(() => ({ o: window.__soundMeter.settings.offset, w: window.__soundMeter.settings.weighting }));
+    check(kept.o === 120 && kept.w === 'C', `an uncalibrated phone moves to the new default offset (${kept.o}), keeping its other settings`);
     await tap(page, '#btnStart');
     await page.waitForSelector('#startError:not([hidden])');
     const msg = await page.locator('#startError').textContent();

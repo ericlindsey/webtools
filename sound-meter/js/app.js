@@ -4,11 +4,13 @@
 import { weightingSections } from './weighting.js';
 import { Spectrogram, cssGradient } from './spectrogram.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const FFT_SIZE = 4096;
 const HOP = 1024;
-const DEFAULT_OFFSET = 100; // dB from dBFS to dB SPL before calibration: a rough guess for phones
-const BAR_MIN = 30, BAR_MAX = 120; // dB on the bar
+// dB from dBFS to dB SPL before calibration. From an iPhone 17 against NIOSH SLM
+// (see PLAN.md); other phones may differ by several dB.
+const DEFAULT_OFFSET = 120;
+const BAR_MIN = 20, BAR_MAX = 120; // dB on the bar
 const WARMUP_S = 0.5; // statistics skip the filters' start
 const OVER_LEVEL = 0.98; // a sample this close to full scale: the input may be clipping
 const WI = { A: 0, C: 1, Z: 2 };
@@ -20,6 +22,8 @@ const settings = Object.assign({
   weighting: 'A', time: 'fast', offset: DEFAULT_OFFSET, calibrated: null,
   scale: 'log', colW: 2, floor: -110, ceil: -30, rangeSet: false,
 }, JSON.parse(localStorage.getItem(STORE) || '{}'));
+// An uncalibrated phone follows the current default (an older one was saved).
+if (!settings.calibrated) settings.offset = DEFAULT_OFFSET;
 const save = () => localStorage.setItem(STORE, JSON.stringify(settings));
 
 const state = {
@@ -222,7 +226,7 @@ function updateCalNote() {
 function drawScale() {
   const el = $('barScale');
   el.innerHTML = '';
-  for (let v = 40; v <= 110; v += 10) {
+  for (let v = 30; v <= 110; v += 10) {
     const s = document.createElement('span');
     s.textContent = v;
     s.style.left = `${(v - BAR_MIN) / (BAR_MAX - BAR_MIN) * 100}%`;

@@ -1,9 +1,10 @@
 # Sound Meter: plan
 
-## Status (v0.1.0)
+## Status (v0.1.1)
 
-First version. Checked in headless Chromium with a WAV file as the
-microphone; not yet tried on a phone.
+Checked in headless Chromium with a WAV file as the microphone, and tried
+on an iPhone 17 (see Measurements). v0.1.1 raised the default offset from
++100 to +120 dB after that comparison.
 
 - Level in dB(A), dB(C) or dB(Z), Fast or Slow, with a bar (peak hold),
   Min / Leq / Max since Start or Reset, the raw dBFS, and OVERLOAD.
@@ -23,11 +24,27 @@ microphone; not yet tried on a phone.
       well-regarded measuring app such as NIOSH SLM on iPhone) and note the
       offset here per phone. Then check a quiet room and a loud sound: does
       the phone agree within ~2 dB across the range?
-- [ ] Is the default offset (+100 dB) roughly right before calibrating? Change
-      `DEFAULT_OFFSET` if the phone says otherwise.
+- [x] Is the default offset roughly right before calibrating? No: +100 read
+      about 20 dB low on an iPhone 17; now +120 (see Measurements).
+- [ ] Check the +120 default with a louder steady sound (50–70 dB, e.g. the
+      sound machine up close) against NIOSH SLM. The quiet-room comparison
+      was near the bottom of what a phone microphone can hear, where its own
+      hiss may set both readings.
 - [ ] Do the default spectrogram colours (fitted 3 s after Start) look good
       with real room noise?
 - [ ] After a phone call, or switching apps and back, does measuring carry on?
+
+## Measurements
+
+Comparisons with a trusted meter, to set and check `DEFAULT_OFFSET`.
+
+| Date | Phone, browser | Sound | Reference | This app (offset) | Difference |
+|---|---|---|---|---|---|
+| Dec 2026 | iPhone 17 | quiet room | NIOSH SLM 26–27 dB | 6–7 dB (+100, v0.1.0) | +20 dB → default +120 in v0.1.1 |
+
+Also seen with v0.1.0 on the same phone: a sound machine read 30 dB, and the
+room with it off 5 dB, so the machine was about 25 dB above the floor and gave
+nearly all of the 30 dB. With +120 that would read about 50 dB.
 
 ## Open questions
 
