@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#11161c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Sound Meter</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top">
+    <h1>Sound Meter <small id="ver" class="muted"></small></h1>
+    <button id="btnPause" class="ghost" hidden>Pause</button>
+    <button id="btnSettings" class="ghost" aria-label="Settings">Settings</button>
+  </header>
+
+  <main>
+    <section id="meter">
+      <div id="readout">
+        <span id="level">–</span><span id="unit">dB(A)</span>
+        <span id="over" class="badge" hidden>OVERLOAD</span>
+      </div>
+      <button id="calNote" class="link"></button>
+      <div id="bar" aria-hidden="true">
+        <div id="barFill"></div>
+        <div id="barPeak"></div>
+      </div>
+      <div id="barScale" aria-hidden="true"></div>
+      <div id="stats">
+        <div><span class="k">Min</span><b id="sMin">–</b></div>
+        <div><span class="k">Leq <span id="sDur"></span></span><b id="sLeq">–</b></div>
+        <div><span class="k">Max</span><b id="sMax">–</b></div>
+        <button id="btnReset" class="ghost">Reset</button>
+      </div>
+      <div class="controls">
+        <div class="seg" id="segWeight" role="group" aria-label="Frequency weighting">
+          <button data-v="A">A</button><button data-v="C">C</button><button data-v="Z">Z</button>
+        </div>
+        <div class="seg" id="segTime" role="group" aria-label="Time weighting">
+          <button data-v="fast">Fast</button><button data-v="slow">Slow</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="spectro">
+      <div id="specBox">
+        <canvas id="spec"></canvas>
+        <canvas id="axes"></canvas>
+      </div>
+      <div id="specFoot">
+        <span id="legLo" class="muted"></span>
+        <span id="legend"></span>
+        <span id="legHi" class="muted"></span>
+        <span id="peakF"></span>
+      </div>
+    </section>
+
+    <div id="cover">
+      <div class="card">
+        <p>Sound level from your phone's microphone, with a scrolling spectrogram below it.</p>
+        <p class="muted">Nothing is recorded or sent anywhere: the sound is analysed on this phone and thrown away.</p>
+        <button id="btnStart" class="primary big">Start</button>
+        <p id="startError" class="error" hidden></p>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="settings">
+    <form method="dialog" class="sheet">
+      <div class="sheetHead">
+        <h2>Settings</h2>
+        <button class="ghost" value="close">Done</button>
+      </div>
+
+      <h3>Calibration</h3>
+      <p class="muted">The microphone measures level relative to its own maximum (dBFS). An offset turns that into decibels of sound pressure (dB SPL). Each phone needs its own.</p>
+      <div class="row">
+        <span>Offset</span>
+        <button type="button" class="ghost step" id="offDown" aria-label="Lower offset">−</button>
+        <b id="offVal"></b>
+        <button type="button" class="ghost step" id="offUp" aria-label="Raise offset">+</button>
+      </div>
+      <p id="calState" class="muted"></p>
+      <p>Match another meter: hold the phones side by side near a steady sound (a fan, a running tap), set the same weighting here as there (usually A, Slow), and enter what the other meter reads.</p>
+      <div class="row">
+        <input id="refDb" type="number" inputmode="decimal" step="0.1" min="0" max="140" placeholder="e.g. 62.5" aria-label="Reference reading in dB">
+        <button type="button" id="btnMatch" class="primary">Match</button>
+      </div>
+      <p id="matchMsg" class="muted" hidden></p>
+      <button type="button" id="btnCalReset" class="ghost">Back to the default offset</button>
+
+      <h3>Spectrogram</h3>
+      <div class="row">
+        <span>Frequencies</span>
+        <div class="seg" id="segScale"><button type="button" data-v="log">Log</button><button type="button" data-v="linear">Linear</button></div>
+      </div>
+      <div class="row">
+        <span>Speed</span>
+        <div class="seg" id="segSpeed"><button type="button" data-v="1">Slow</button><button type="button" data-v="2">Normal</button><button type="button" data-v="4">Fast</button></div>
+      </div>
+      <div class="row">
+        <span>Colours from</span>
+        <button type="button" class="ghost step" id="loDown" aria-label="Lower the bottom of the colour range">−</button>
+        <b id="loVal"></b>
+        <button type="button" class="ghost step" id="loUp" aria-label="Raise the bottom of the colour range">+</button>
+      </div>
+      <div class="row">
+        <span>to</span>
+        <button type="button" class="ghost step" id="hiDown" aria-label="Lower the top of the colour range">−</button>
+        <b id="hiVal"></b>
+        <button type="button" class="ghost step" id="hiUp" aria-label="Raise the top of the colour range">+</button>
+      </div>
+      <button type="button" id="btnFit" class="ghost">Fit colours to the last 5 seconds</button>
+      <p class="muted">Spectrogram levels are per frequency band (about 12 Hz wide), so they read lower than the overall level above.</p>
+
+      <h3>Microphone</h3>
+      <p id="micInfo" class="muted">Not started.</p>
+
+      <h3>How accurate is it?</h3>
+      <p class="muted">Changes in level are measured well: the maths is that of a class 1 meter (A and C weighting within the standard's tolerances, Fast 125 ms and Slow 1 s averaging). What limits it is the phone. Its microphone is not a measurement microphone: it is weaker below about 100 Hz and above about 10 kHz, and it overloads somewhere around 100–120 dB (the reading then shows OVERLOAD and is too low). The browser is asked to turn off echo cancellation, noise suppression and automatic gain; the Microphone section says whether it did. Without calibration the absolute number can be 10 dB or more out. Matched against a good meter, expect within about 2 dB for everyday sounds. Calibrate again if you use a headset or another microphone.</p>
+      <p class="muted"><a href="../">More tools</a></p>
+    </form>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
